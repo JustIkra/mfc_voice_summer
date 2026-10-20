@@ -42,6 +42,8 @@ Final report и `done` job status сохраняются одной транза
 
 ## Dashboard
 
+The dashboard uses Onest for interface text and IBM Plex Mono for data labels. Colored summary cards use white text. On narrow screens, the call journal scrolls inside its panel. Long report metadata wraps inside the report dialog.
+
 FastAPI выполняет server-side aggregation, operator filters, text search и pagination. Только `calls.status='done'` участвует в пользовательских показателях.
 
 Frontend получает summary, operators, calls и sync status через HTTP. Detail dialog загружает canonical payload; PDF строится в памяти. Публичного audio/upload/mutation API нет.

@@ -22,7 +22,7 @@
   --teal: #0b7d83;
   --teal-soft: #d5eaeb;
   --green: #3f7f63;
-  --amber: #d49a35;
+  --amber: #9d6a19;
   --red: #b84d58;
   --line: #c9d5d9;
   --muted: #60737b;
@@ -36,6 +36,10 @@
 
 * {
   box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
 }
 
 body {
@@ -368,7 +372,7 @@ h1 {
 
 .quality-ribbon > span {
   display: flex;
-  min-width: 0.5rem;
+  min-width: 0;
   align-items: center;
   justify-content: center;
   text-align: center;
@@ -379,7 +383,7 @@ h1 {
 }
 
 .quality-ribbon .neutral {
-  color: var(--ink);
+  color: white;
   background: var(--amber);
 }
 
@@ -757,6 +761,7 @@ tbody tr:hover {
 }
 
 .table-panel {
+  min-inline-size: 0;
   grid-column: 1 / -1;
 }
 
@@ -1088,6 +1093,10 @@ dialog::backdrop {
   background: white;
 }
 
+.report-meta > div {
+  min-width: 0;
+}
+
 .report-meta span,
 .report-meta strong {
   display: block;
@@ -1097,6 +1106,10 @@ dialog::backdrop {
   margin-bottom: 0.3rem;
   color: var(--muted);
   font-size: 0.75rem;
+}
+
+.report-meta strong {
+  overflow-wrap: anywhere;
 }
 
 .report-section {
@@ -1218,7 +1231,7 @@ dialog::backdrop {
 @media (max-width: 1024px) {
   .hero-grid,
   .dashboard-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .hero-counter {
