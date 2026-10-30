@@ -1,0 +1,476 @@
+name: mfc_voice_summer
+networks:
+  default:
+    name: mfc_voice_summer_default
+services:
+  asr-api:
+    build:
+      context: ./docker/voice-model-api
+      dockerfile: Dockerfile
+    deploy:
+      resources:
+        reservations:
+          devices:
+          - capabilities:
+            - gpu
+            device_ids:
+            - ${ASR_NVIDIA_VISIBLE_DEVICES:-0}
+            driver: nvidia
+    env_file:
+    - .env
+    environment:
+      ASR_MODEL: ${ASR_MODEL:-deepdml/faster-whisper-large-v3-turbo-ct2}
+      HF_HOME: /models/huggingface
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_ENABLE_HF_TRANSFER: '0'
+      HUGGINGFACE_HUB_CACHE: /models/huggingface/hub
+      MODEL_DEVICE: ${MODEL_DEVICE:-cuda}
+      MODEL_SERVICE: asr
+      NVIDIA_VISIBLE_DEVICES: ${ASR_NVIDIA_VISIBLE_DEVICES:-${NVIDIA_VISIBLE_DEVICES:-0}}
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+    expose:
+    - '8100'
+    healthcheck:
+      interval: 30s
+      retries: 5
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health',
+        timeout=5)
+      timeout: 10s
+    image: ${VOICE_ASR_IMAGE:?Set the existing ASR image identity in .env}
+    networks:
+      default: null
+    pull_policy: never
+    restart: unless-stopped
+    volumes:
+    - read_only: true
+      source: ./.staging
+      target: /data/staging
+      type: bind
+    - source: ./model-cache
+      target: /models
+      type: bind
+  audio-backfill:
+    build:
+      context: .
+      dockerfile: docker/web/Dockerfile
+    command: python -m call_analytics.backfill_after_queue_app
+    env_file:
+    - .env
+    environment:
+      VOICE_ARCHIVE_BITRATE: ${VOICE_ARCHIVE_BITRATE:-24k}
+      VOICE_ARCHIVE_DIR: /data/recordings
+      VOICE_ARCHIVE_RESERVE_BYTES: ${VOICE_ARCHIVE_RESERVE_BYTES:-2147483648}
+      VOICE_BACKFILL_LIMIT: ${VOICE_BACKFILL_LIMIT:-10000}
+      VOICE_BACKFILL_POLL_SECONDS: ${VOICE_BACKFILL_POLL_SECONDS:-60}
+      VOICE_CONTAINER_STAGING_DIR: /data/staging
+      VOICE_DB_PATH: /data/db/call-analytics.sqlite3
+      VOICE_GRANDSTREAM_API_TIMEOUT_SECONDS: ${VOICE_GRANDSTREAM_API_TIMEOUT_SECONDS:-120}
+      VOICE_GRANDSTREAM_CA_FILE: /usr/local/share/ca-certificates/mfcRootCA.crt
+      VOICE_GRANDSTREAM_DOWNLOAD_TIMEOUT_SECONDS: ${VOICE_GRANDSTREAM_DOWNLOAD_TIMEOUT_SECONDS:-900}
+      VOICE_GRANDSTREAM_PASSWORD: ${VOICE_GRANDSTREAM_PASSWORD:-}
+      VOICE_GRANDSTREAM_QUEUE: ${VOICE_GRANDSTREAM_QUEUE:-6500}
+      VOICE_GRANDSTREAM_QUEUE_NAME: ${VOICE_GRANDSTREAM_QUEUE_NAME:-Call_center}
+      VOICE_GRANDSTREAM_URL: ${VOICE_GRANDSTREAM_URL:-https://grandstream253.mfcl.mfclnr.ru/api}
+      VOICE_GRANDSTREAM_USER: ${VOICE_GRANDSTREAM_USER:-ranhigs}
+      VOICE_STAGING_DIR: /data/staging
+    image: ${VOICE_AUDIO_BACKFILL_IMAGE:?Set the tested existing audio-backfill image
+      identity in .env}
+    networks:
+      default: null
+    restart: unless-stopped
+    volumes:
+    - source: ./.data
+      target: /data/db
+      type: bind
+    - source: ./.staging
+      target: /data/staging
+      type: bind
+    - source: /var/recordings-voice-summer
+      target: /data/recordings
+      type: bind
+    pull_policy: never
+  diarization-api:
+    build:
+      context: ./docker/voice-model-api
+      dockerfile: Dockerfile
+    deploy:
+      resources:
+        reservations:
+          devices:
+          - capabilities:
+            - gpu
+            device_ids:
+            - ${DIARIZATION_NVIDIA_VISIBLE_DEVICES:-0}
+            driver: nvidia
+    env_file:
+    - .env
+    environment:
+      DIARIZATION_MODEL: ${DIARIZATION_MODEL:-pyannote/speaker-diarization-community-1}
+      HF_HOME: /models/huggingface
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_ENABLE_HF_TRANSFER: '0'
+      HUGGINGFACE_HUB_CACHE: /models/huggingface/hub
+      MODEL_DEVICE: ${MODEL_DEVICE:-cuda}
+      MODEL_SERVICE: diarization
+      NVIDIA_VISIBLE_DEVICES: ${DIARIZATION_NVIDIA_VISIBLE_DEVICES:-${NVIDIA_VISIBLE_DEVICES:-0}}
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+    expose:
+    - '8100'
+    healthcheck:
+      interval: 30s
+      retries: 5
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health',
+        timeout=5)
+      timeout: 10s
+    image: ${VOICE_DIARIZATION_IMAGE:?Set the existing diarization image identity
+      in .env}
+    networks:
+      default: null
+    pull_policy: never
+    restart: unless-stopped
+    volumes:
+    - read_only: true
+      source: ./.staging
+      target: /data/staging
+      type: bind
+    - source: ./model-cache
+      target: /models
+      type: bind
+  emotion-api:
+    build:
+      context: ./docker/voice-model-api
+      dockerfile: Dockerfile
+    deploy:
+      resources:
+        reservations:
+          devices:
+          - capabilities:
+            - gpu
+            device_ids:
+            - ${EMOTION_NVIDIA_VISIBLE_DEVICES:-0}
+            driver: nvidia
+    env_file:
+    - .env
+    environment:
+      HF_HOME: /models/huggingface
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_ENABLE_HF_TRANSFER: '0'
+      HUGGINGFACE_HUB_CACHE: /models/huggingface/hub
+      MODEL_DEVICE: ${MODEL_DEVICE:-cuda}
+      MODEL_SERVICE: emotion
+      NVIDIA_VISIBLE_DEVICES: ${EMOTION_NVIDIA_VISIBLE_DEVICES:-${NVIDIA_VISIBLE_DEVICES:-0}}
+      SER_MODEL: ${SER_MODEL:-xbgoose/hubert-large-speech-emotion-recognition-russian-dusha-finetuned}
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+    expose:
+    - '8100'
+    healthcheck:
+      interval: 30s
+      retries: 5
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health',
+        timeout=5)
+      timeout: 10s
+    image: ${VOICE_EMOTION_IMAGE:?Set the existing emotion image identity in .env}
+    networks:
+      default: null
+    pull_policy: never
+    restart: unless-stopped
+    volumes:
+    - read_only: true
+      source: ./.staging
+      target: /data/staging
+      type: bind
+    - source: ./model-cache
+      target: /models
+      type: bind
+  grandstream-sync:
+    build:
+      context: .
+      dockerfile: docker/web/Dockerfile
+    command: python -m call_analytics.sync_app
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+        required: true
+    env_file:
+    - .env
+    environment:
+      VOICE_ARCHIVE_BITRATE: ${VOICE_ARCHIVE_BITRATE:-24k}
+      VOICE_ARCHIVE_DIR: /data/recordings
+      VOICE_ARCHIVE_RESERVE_BYTES: ${VOICE_ARCHIVE_RESERVE_BYTES:-2147483648}
+      VOICE_CONTAINER_STAGING_DIR: /data/staging
+      VOICE_DB_PATH: /data/db/call-analytics.sqlite3
+      VOICE_GRANDSTREAM_API_TIMEOUT_SECONDS: ${VOICE_GRANDSTREAM_API_TIMEOUT_SECONDS:-120}
+      VOICE_GRANDSTREAM_CA_FILE: /usr/local/share/ca-certificates/mfcRootCA.crt
+      VOICE_GRANDSTREAM_DOWNLOAD_TIMEOUT_SECONDS: ${VOICE_GRANDSTREAM_DOWNLOAD_TIMEOUT_SECONDS:-900}
+      VOICE_GRANDSTREAM_PASSWORD: ${VOICE_GRANDSTREAM_PASSWORD:-}
+      VOICE_GRANDSTREAM_QUEUE: ${VOICE_GRANDSTREAM_QUEUE:-6500}
+      VOICE_GRANDSTREAM_QUEUE_NAME: ${VOICE_GRANDSTREAM_QUEUE_NAME:-Call_center}
+      VOICE_GRANDSTREAM_URL: ${VOICE_GRANDSTREAM_URL:-https://grandstream253.mfcl.mfclnr.ru/api}
+      VOICE_GRANDSTREAM_USER: ${VOICE_GRANDSTREAM_USER:-ranhigs}
+      VOICE_RABBITMQ_QUEUE: ${VOICE_RABBITMQ_QUEUE:-voice.recordings}
+      VOICE_RABBITMQ_URL: amqp://guest:guest@rabbitmq/
+      VOICE_STAGING_DIR: /data/staging
+      VOICE_SYNC_BATCH_LIMIT: ${VOICE_SYNC_BATCH_LIMIT:-3000}
+      VOICE_SYNC_ENABLED: ${VOICE_SYNC_ENABLED:-no}
+      VOICE_SYNC_RUN_ON_START: ${VOICE_SYNC_RUN_ON_START:-no}
+      VOICE_SYNC_TIME: ${VOICE_SYNC_TIME:-02:00}
+    image: ${VOICE_SYNC_IMAGE:?Set the existing sync image identity in .env}
+    networks:
+      default: null
+    pull_policy: never
+    restart: unless-stopped
+    volumes:
+    - source: ./.data
+      target: /data/db
+      type: bind
+    - source: ./.staging
+      target: /data/staging
+      type: bind
+    - source: /var/recordings-voice-summer
+      target: /data/recordings
+      type: bind
+  proxy:
+    depends_on:
+      web:
+        condition: service_started
+        required: true
+    image: ${VOICE_PROXY_IMAGE:?Set the tested existing nginx image identity in .env}
+    networks:
+      default: null
+    ports:
+    - mode: ingress
+      protocol: tcp
+      published: '443'
+      target: 443
+    restart: unless-stopped
+    volumes:
+    - read_only: true
+      source: ./docker/nginx/production.conf
+      target: /etc/nginx/conf.d/default.conf
+      type: bind
+    - read_only: true
+      source: ./.certs/call-analytics.mfcl.mfclnr.ru.crt
+      target: /etc/nginx/tls/server.crt
+      type: bind
+    - read_only: true
+      source: ./.certs/call-analytics.mfcl.mfclnr.ru.key
+      target: /etc/nginx/tls/server.key
+      type: bind
+    - read_only: true
+      source: ./.certs/mfcRootCA.crt
+      target: /etc/nginx/tls/ca.crt
+      type: bind
+  qwen-api:
+    command:
+    - /models/qwen3.8-27b-fp8
+    - --served-model-name
+    - ${VOICE_QWEN_MODEL:-qwen3.8-27b}
+    - --tensor-parallel-size
+    - '1'
+    - --gpu-memory-utilization
+    - ${VOICE_QWEN_GPU_MEMORY_UTILIZATION:-0.80}
+    - --max-model-len
+    - ${VOICE_QWEN_MAX_MODEL_LEN:-131072}
+    - --max-num-seqs
+    - '1'
+    - --max-num-batched-tokens
+    - '4096'
+    - --dtype
+    - auto
+    - --kv-cache-dtype
+    - fp8
+    - --calculate-kv-scales
+    - --language-model-only
+    - --reasoning-parser
+    - qwen3
+    deploy:
+      resources:
+        reservations:
+          devices:
+          - driver: nvidia
+            device_ids:
+            - '0'
+            capabilities:
+            - gpu
+    env_file:
+    - .env
+    environment:
+      HF_HOME: /root/.cache/huggingface
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_ENABLE_HF_TRANSFER: '0'
+      HUGGINGFACE_HUB_CACHE: /root/.cache/huggingface/hub
+      NCCL_P2P_DISABLE: '1'
+      NVIDIA_VISIBLE_DEVICES: '0'
+      VLLM_LOGGING_LEVEL: ${VOICE_QWEN_LOGGING_LEVEL:-INFO}
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+    expose:
+    - '8000'
+    healthcheck:
+      interval: 15s
+      retries: 120
+      start_period: 60s
+      test:
+      - CMD
+      - python3
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',
+        timeout=5)
+      timeout: 10s
+    image: ${VOICE_QWEN_IMAGE:?Set the tested vLLM image digest in .env}
+    ipc: host
+    networks:
+      default: null
+    pull_policy: never
+    restart: unless-stopped
+    shm_size: 16gb
+    volumes:
+    - source: ${VOICE_QWEN_HF_CACHE:-./model-cache/huggingface}
+      target: /root/.cache/huggingface
+      type: bind
+    - read_only: true
+      source: ./model-cache/qwen3.8-27b-fp8/${VOICE_QWEN_REVISION:?Set the verified
+        model revision in .env}
+      target: /models/qwen3.8-27b-fp8
+      type: bind
+  rabbitmq:
+    hostname: ${VOICE_RABBITMQ_HOSTNAME:?Set the existing RabbitMQ hostname in .env}
+    volumes:
+    - type: volume
+      source: rabbitmq-data
+      target: /var/lib/rabbitmq
+    expose:
+    - '5672'
+    - '15672'
+    healthcheck:
+      interval: 30s
+      retries: 5
+      test:
+      - CMD
+      - rabbitmq-diagnostics
+      - -q
+      - ping
+      timeout: 10s
+    image: ${VOICE_RABBITMQ_IMAGE:?Set the tested existing rabbitmq image identity
+      in .env}
+    networks:
+      default: null
+    restart: unless-stopped
+    pull_policy: never
+  web:
+    build:
+      context: .
+      dockerfile: docker/web/Dockerfile
+    depends_on:
+      asr-api:
+        condition: service_healthy
+        required: true
+      diarization-api:
+        condition: service_healthy
+        required: true
+      emotion-api:
+        condition: service_healthy
+        required: true
+      rabbitmq:
+        condition: service_healthy
+        required: true
+    env_file:
+    - .env
+    environment:
+      VOICE_ARCHIVE_BITRATE: ${VOICE_ARCHIVE_BITRATE:-24k}
+      VOICE_ARCHIVE_DIR: /data/recordings
+      VOICE_ARCHIVE_RESERVE_BYTES: ${VOICE_ARCHIVE_RESERVE_BYTES:-2147483648}
+      VOICE_DB_PATH: /data/db/call-analytics.sqlite3
+      VOICE_QWEN_BASE_URL: http://qwen-api:8000/v1
+      VOICE_QWEN_MODEL: ${VOICE_QWEN_MODEL:-qwen3.8-27b}
+      VOICE_QWEN_REPORT_MAX_TOKENS: ${VOICE_QWEN_REPORT_MAX_TOKENS:-16384}
+    expose:
+    - '8000'
+    extra_hosts:
+    - host.docker.internal:host-gateway
+    image: ${VOICE_WEB_IMAGE:?Set the tested existing web image identity in .env}
+    networks:
+      default: null
+    restart: unless-stopped
+    volumes:
+    - source: ./.data
+      target: /data/db
+      type: bind
+    - read_only: true
+      source: /var/recordings-voice-summer
+      target: /data/recordings
+      type: bind
+    pull_policy: never
+  worker:
+    build:
+      context: .
+      dockerfile: docker/web/Dockerfile
+    command: python -m call_analytics.worker_app
+    depends_on:
+      asr-api:
+        condition: service_healthy
+        required: true
+      diarization-api:
+        condition: service_healthy
+        required: true
+      emotion-api:
+        condition: service_healthy
+        required: true
+      rabbitmq:
+        condition: service_healthy
+        required: true
+      qwen-api:
+        condition: service_healthy
+        required: true
+    env_file:
+    - .env
+    environment:
+      VOICE_ASR_URL: http://asr-api:8100
+      VOICE_CONTAINER_STAGING_DIR: /data/staging
+      VOICE_DB_PATH: /data/db/call-analytics.sqlite3
+      VOICE_DIARIZATION_URL: http://diarization-api:8100
+      VOICE_EMOTION_URL: http://emotion-api:8100
+      VOICE_QWEN_BASE_URL: http://qwen-api:8000/v1
+      VOICE_QWEN_MODEL: ${VOICE_QWEN_MODEL:-qwen3.8-27b}
+      VOICE_RABBITMQ_QUEUE: ${VOICE_RABBITMQ_QUEUE:-voice.recordings}
+      VOICE_RABBITMQ_URL: amqp://guest:guest@rabbitmq/
+      VOICE_STAGING_DIR: /data/staging
+      VOICE_WORKER_IDLE_SLEEP_SECONDS: ${VOICE_WORKER_IDLE_SLEEP_SECONDS:-1}
+      VOICE_WORKER_PROCESSING_TIMEOUT_SECONDS: ${VOICE_WORKER_PROCESSING_TIMEOUT_SECONDS:-1800}
+      VOICE_WORKER_STALE_AFTER_SECONDS: ${VOICE_WORKER_STALE_AFTER_SECONDS:-1800}
+      VOICE_WORKER_STALE_MAX_ATTEMPTS: ${VOICE_WORKER_STALE_MAX_ATTEMPTS:-8}
+      VOICE_WORKER_WATCHDOG_INTERVAL_SECONDS: ${VOICE_WORKER_WATCHDOG_INTERVAL_SECONDS:-60}
+      VOICE_QWEN_REPORT_MAX_TOKENS: ${VOICE_QWEN_REPORT_MAX_TOKENS:-16384}
+    extra_hosts:
+    - host.docker.internal:host-gateway
+    image: ${VOICE_WORKER_IMAGE:?Set the existing worker image identity in .env}
+    networks:
+      default: null
+    pull_policy: never
+    restart: unless-stopped
+    volumes:
+    - source: ./.data
+      target: /data/db
+      type: bind
+    - source: ./.staging
+      target: /data/staging
+      type: bind
+volumes:
+  rabbitmq-data:
+    external: true
+    name: ${VOICE_RABBITMQ_DATA_VOLUME:?Set the existing RabbitMQ data volume in .env}
