@@ -16,3 +16,6 @@ __pycache__/
 .superpowers/
 .worktrees/
 model-cache/
+
+.certs/
+.certs
