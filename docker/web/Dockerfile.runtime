@@ -1,0 +1,21 @@
+ARG APP_BASE_IMAGE
+FROM ${APP_BASE_IMAGE}
+
+ARG SOURCE_REVISION=unknown
+LABEL org.opencontainers.image.revision="${SOURCE_REVISION}"
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+COPY pyproject.toml README.md ./
+RUN python -c 'import importlib.metadata as m, tomllib; declared=tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"]; installed=[r for r in m.requires("mfc-voice-summer") if "extra ==" not in r]; assert sorted(declared) == sorted(installed), "Runtime dependencies changed: prepare a new application base image"' \
+    && python -m pip check \
+    && rm -rf /app/src /usr/local/lib/python3.12/site-packages/call_analytics /usr/local/lib/python3.12/site-packages/domain
+
+COPY src ./src
+COPY src/call_analytics /usr/local/lib/python3.12/site-packages/call_analytics
+COPY src/domain /usr/local/lib/python3.12/site-packages/domain
+
+EXPOSE 8000
+CMD ["uvicorn", "call_analytics.web:app", "--host", "0.0.0.0", "--port", "8000"]

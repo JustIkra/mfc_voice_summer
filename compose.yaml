@@ -4,9 +4,6 @@ networks:
     name: mfc_voice_summer_default
 services:
   asr-api:
-    build:
-      context: ./docker/voice-model-api
-      dockerfile: Dockerfile
     deploy:
       resources:
         reservations:
@@ -57,7 +54,11 @@ services:
   audio-backfill:
     build:
       context: .
-      dockerfile: docker/web/Dockerfile
+      dockerfile: docker/web/Dockerfile.runtime
+      args:
+        APP_BASE_IMAGE: ${VOICE_APP_BASE_IMAGE:?Set the existing application runtime base image in .env}
+        SOURCE_REVISION: ${VOICE_SOURCE_REVISION:-unknown}
+      network: none
     command: python -m call_analytics.backfill_after_queue_app
     env_file:
     - .env
@@ -95,9 +96,6 @@ services:
       type: bind
     pull_policy: never
   diarization-api:
-    build:
-      context: ./docker/voice-model-api
-      dockerfile: Dockerfile
     deploy:
       resources:
         reservations:
@@ -147,9 +145,6 @@ services:
       target: /models
       type: bind
   emotion-api:
-    build:
-      context: ./docker/voice-model-api
-      dockerfile: Dockerfile
     deploy:
       resources:
         reservations:
@@ -200,7 +195,11 @@ services:
   grandstream-sync:
     build:
       context: .
-      dockerfile: docker/web/Dockerfile
+      dockerfile: docker/web/Dockerfile.runtime
+      args:
+        APP_BASE_IMAGE: ${VOICE_APP_BASE_IMAGE:?Set the existing application runtime base image in .env}
+        SOURCE_REVISION: ${VOICE_SOURCE_REVISION:-unknown}
+      network: none
     command: python -m call_analytics.sync_app
     depends_on:
       rabbitmq:
@@ -375,7 +374,11 @@ services:
   web:
     build:
       context: .
-      dockerfile: docker/web/Dockerfile
+      dockerfile: docker/web/Dockerfile.runtime
+      args:
+        APP_BASE_IMAGE: ${VOICE_APP_BASE_IMAGE:?Set the existing application runtime base image in .env}
+        SOURCE_REVISION: ${VOICE_SOURCE_REVISION:-unknown}
+      network: none
     depends_on:
       asr-api:
         condition: service_healthy
@@ -419,7 +422,11 @@ services:
   worker:
     build:
       context: .
-      dockerfile: docker/web/Dockerfile
+      dockerfile: docker/web/Dockerfile.runtime
+      args:
+        APP_BASE_IMAGE: ${VOICE_APP_BASE_IMAGE:?Set the existing application runtime base image in .env}
+        SOURCE_REVISION: ${VOICE_SOURCE_REVISION:-unknown}
+      network: none
     command: python -m call_analytics.worker_app
     depends_on:
       asr-api:

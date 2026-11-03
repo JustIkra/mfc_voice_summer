@@ -43,6 +43,47 @@ curl --cacert .certs/mfcRootCA.crt --fail --silent --show-error \
 
 Inspect the effective proxy port list and actual container bindings. The sole production web publication must be 443. Verify host listeners directly; a remote timeout does not establish that 8080 is closed. Verify dashboard/API responses, PDF download, audio Range 206 and WebSocket upgrade forwarding after a proxy change. Keep audio muted during checks.
 
+## Rebuild application images
+
+Production builds use the tracked `docker/web/Dockerfile.runtime` through the same
+`compose.yaml`. Set `VOICE_APP_BASE_IMAGE` to the existing immutable Python 3.12
+application image with the tested dependencies, ffmpeg, fonts and internal CA.
+The application build removes both old package directories and `/app/src`, then
+copies the complete committed source into both locations. It performs no network
+installation. A changed runtime dependency list fails the build explicitly.
+Prepare a new base with `docker/web/Dockerfile` in an environment that has
+package access when dependencies must change, then deliver and pin that image.
+The base image must be retained locally for offline rebuilds.
+
+Build from a clean release checkout. Use versioned image names for build output;
+raw `sha256:` image IDs are suitable runtime pins but cannot serve as build tags.
+Keep the previous image IDs available for rollback. For example:
+
+```sh
+export VOICE_SOURCE_REVISION="$(git rev-parse HEAD)"
+export VOICE_WEB_IMAGE="mfc-app:${VOICE_SOURCE_REVISION}"
+export VOICE_WORKER_IMAGE="$VOICE_WEB_IMAGE"
+DOCKER_BUILDKIT=0 docker compose -f compose.yaml build --no-cache web worker
+```
+
+After candidate checks pass, write these three public values into the existing
+`.env`, then recreate only `web` and `worker` with `--no-deps --no-build --pull
+never`. Run `docker compose exec -T proxy nginx -t` and reload nginx to refresh its
+web upstream. Verify HTTPS, report JSON, PDF, audio Range and a newly completed
+pipeline job. Existing reports and database files are not rebuilt.
+
+RabbitMQ uses the existing external volume and hostname supplied through
+`VOICE_RABBITMQ_DATA_VOLUME` and `VOICE_RABBITMQ_HOSTNAME`. Inspect the running
+broker before setting them. Do not substitute a new empty volume or a new
+hostname. An application rebuild does not require recreating the broker or model
+services. Production commands must use only `compose.yaml`; local or historical
+overrides are not part of this build path.
+The four model services use prebuilt image pins and are not build targets in the
+production Compose file. A general `docker compose build` rebuilds only the four
+application services; it does not reinstall model dependencies or download weights.
+Use versioned image names for all four application image variables when building
+all services, including `VOICE_SYNC_IMAGE` and `VOICE_AUDIO_BACKFILL_IMAGE`.
+
 ## Local development
 
 ```sh
@@ -53,9 +94,44 @@ This separate development configuration publishes HTTP on the local `VOICE_HTTP_
 
 ## Design-only web updates
 
-`docker/web-design/Dockerfile` layers the reviewed main stylesheet and index over an existing tested web image. It preserves the installed Python code, JavaScript, fonts and runtime dependencies. Set `WEB_BASE_IMAGE` to the current immutable web image ID, `WEB_STATIC_DIR` to its installed `call_analytics/web_static` path, and `SOURCE_REVISION` to the reviewed main revision. Build with only the Dockerfile, stylesheet and index in the context; do not include `.env`, certificate keys, recordings or database files. Offline production uses the classic Docker builder with `DOCKER_BUILDKIT=0`, `--pull=false` and `--network=none`.
+`docker/web-design/Dockerfile` layers the reviewed main stylesheet, index and `assets/brand/` logo files over an existing tested web image. It preserves the installed Python code, JavaScript, fonts and runtime dependencies. Set `WEB_BASE_IMAGE` to the current immutable web image ID, `WEB_STATIC_DIR` to its installed `call_analytics/web_static` path, and `SOURCE_REVISION` to the reviewed main revision. Build with only the Dockerfile, stylesheet, index and brand assets in the context; do not include `.env`, certificate keys, recordings or database files. Offline production uses the classic Docker builder with `DOCKER_BUILDKIT=0`, `--pull=false` and `--network=none`.
 
 Before applying the image, compare the Python package and unchanged static hashes against the existing image. Update only `VOICE_WEB_IMAGE` in the existing project `.env`, then recreate only `web` with `--no-deps --no-build --pull never`. Reload the existing proxy to refresh its upstream address. Verify CA/hostname-validated HTTPS, served asset hashes, report/PDF and silent audio Range. Restore the prior web image if verification fails. The worker, history loader, broker and four model services stay running.
+
+## Live dashboard updates
+
+The dashboard subscribes to `/api/dashboard/events` through SSE. The web process
+checks SQLite `PRAGMA data_version` on one persistent read connection per visible
+dashboard once per second. It detects committed writes from the worker and history
+loader without scanning call or report tables. An initial event and subsequent
+change events refresh the existing JSON endpoints. Idle streams send a heartbeat
+every 15 seconds. The response disables caching and nginx buffering through
+`Cache-Control: no-cache` and `X-Accel-Buffering: no`.
+
+Background refreshes preserve applied filters, the current page, draft filter
+inputs and the open report. Events are coalesced, and an active request completes
+before a background refresh starts. A failed background request keeps the visible
+data and retries after five seconds. EventSource reconnects after a connection
+failure. Each new connection sends an initial event to catch up with missed
+changes. Hidden pages close the stream and reconnect when visible. The existing
+10-second status timer refreshes the whole dashboard while SSE is unavailable.
+It still updates storage status while SSE is connected.
+
+This feature changes Python code and `assets/app.js`. Use a web image containing
+both changes; the design-only image described above preserves those files and
+cannot deliver this feature over an older web image. `docker/web-live/Dockerfile`
+layers a staged subset of Python and static files over the current tested web
+image. Its build context must contain only the reviewed files from the deployment
+manifest. Validate the full candidate package against that manifest before
+recreating web, and keep the previous image available for rollback. No worker or
+database schema change is required. Validate the stream through the deployed proxy with a bounded
+`curl --no-buffer --max-time 20` request using the normal CA trust settings. Confirm
+an initial `dashboard-changed` event, an idle heartbeat and an update after a new
+report commits. Curl exits with code 28 at the specified time limit because the
+stream stays open.
+
+References: [SQLite data version](https://www.sqlite.org/pragma.html#pragma_data_version)
+and [browser SSE behavior](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events).
 
 ## Offline FP8 model runtime
 
@@ -70,6 +146,17 @@ The 30 October trial used one NVIDIA L40S with 46068 MiB visible memory. All fou
 ASR, diarization and emotion keep their existing model identities and cached snapshots. Their offline flags avoid metadata requests to Hugging Face when external access is unavailable. Confirm real inference with each service; a health response only proves that its HTTP process and CUDA checks are available. Measure the full pipeline with all models resident on the GPU.
 
 ## Processing operations
+
+On 3 November 2026, production worker and web received the narrow HuBERT/DUSHA
+label-conversion fix. `positive` and `other` remain distinct classes, and the
+complete five-class distribution reaches report generation. The web image also
+contains their Russian labels for the report dialog and PDF. The deployment
+layered only the emotion enum, emotion adapter, PDF labels and JavaScript labels
+over each service's existing image. It did not include the other uncommitted
+application changes. Existing reports were preserved; the fix applies to new
+processing. Rollback image identities are recorded in the production run directory
+`.memory-base/runs/2026-11-03-ser-fix/rollback-image-pins.json`, without a copy of
+the private `.env` file.
 
 Before model delivery, check the filesystem behind the model directory, its available bytes and its free inodes. The official Qwen3.8-27B-FP8 bundle needs 28.77 GiB. Reserve 87.54 GiB for two complete copies plus 30 GiB for speech caches and temporary files during preparation. This is a conservative disk budget, not a GPU-memory estimate.
 
@@ -104,4 +191,5 @@ uv run --extra dev python -m pytest -q
 uv run --extra dev ruff check .
 uv run --extra dev ruff format --check .
 uv run --extra dev mypy src
+node --test tests/web/*.test.mjs
 ```
