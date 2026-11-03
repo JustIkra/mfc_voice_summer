@@ -103,15 +103,10 @@ p {
 }
 
 .brand-mark {
-  display: grid;
+  display: block;
+  flex: 0 0 auto;
   width: 3rem;
-  aspect-ratio: 1;
-  place-items: center;
-  border-radius: 0.8rem;
-  color: white;
-  background: var(--navy);
-  font-family: "IBM Plex Mono", monospace;
-  font-size: 0.8rem;
+  height: 3rem;
 }
 
 .brand-copy strong,
