@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+from collections.abc import AsyncGenerator
+from contextlib import closing
 from datetime import datetime
 
 from call_analytics.infra.adapters.sqlite.database import SqliteDatabase
@@ -20,6 +22,12 @@ from call_analytics.service.ports import (
 class SqliteDashboardRepository(DashboardRepository):
     def __init__(self, database: SqliteDatabase) -> None:
         self._database = database
+
+    async def watch_revision(self) -> AsyncGenerator[int, None]:
+        with closing(self._database.connect(check_same_thread=False)) as connection:
+            while True:
+                yield await asyncio.to_thread(_data_version, connection)
+                await asyncio.sleep(1)
 
     async def summary(self, filters: DashboardFilter) -> DashboardSummary:
         return await asyncio.to_thread(self._summary, filters)
@@ -157,6 +165,10 @@ class SqliteDashboardRepository(DashboardRepository):
         for row in rows:
             counts[str(row["status"])] = int(row["count"])
         return counts
+
+
+def _data_version(connection: sqlite3.Connection) -> int:
+    return int(connection.execute("PRAGMA data_version").fetchone()[0])
 
 
 def _where(filters: DashboardFilter) -> tuple[str, list[object]]:

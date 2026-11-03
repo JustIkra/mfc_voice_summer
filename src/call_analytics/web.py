@@ -1,13 +1,15 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+from collections.abc import AsyncGenerator, Callable
+from contextlib import aclosing
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, Response
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from call_analytics.bootstrap import MSK, build_application
@@ -20,6 +22,7 @@ _STATIC_DIR = Path(__file__).parent / "web_static"
 _SATISFACTION = Literal["satisfied", "neutral", "dissatisfied"]
 _RESOLUTION = Literal["yes", "partial", "no", "unknown"]
 _SORT = Literal["asc", "desc"]
+_HEARTBEAT_SECONDS = 15
 
 
 @dataclass(slots=True)
@@ -48,6 +51,18 @@ def create_app(
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get(
+        "/api/dashboard/events",
+        response_class=StreamingResponse,
+        responses={200: {"content": {"text/event-stream": {}}}},
+    )
+    async def dashboard_events(request: Request) -> StreamingResponse:
+        return StreamingResponse(
+            _dashboard_events(dashboard(), request),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.get("/favicon.ico")
     async def favicon() -> Response:
@@ -196,6 +211,26 @@ def create_app(
             return FileResponse(_STATIC_DIR / "index.html")
 
     return app
+
+
+async def _dashboard_events(
+    dashboard: DashboardService, request: Request
+) -> AsyncGenerator[str, None]:
+    loop = asyncio.get_running_loop()
+    previous: int | None = None
+    last_event = loop.time()
+    yield "retry: 2000\n\n"
+    async with aclosing(dashboard.watch_revision()) as revisions:
+        async for revision in revisions:
+            if await request.is_disconnected():
+                return
+            if revision != previous:
+                yield "event: dashboard-changed\ndata: {}\n\n"
+                previous = revision
+                last_event = loop.time()
+            elif loop.time() - last_event >= _HEARTBEAT_SECONDS:
+                yield ": keep-alive\n\n"
+                last_event = loop.time()
 
 
 def _filters(

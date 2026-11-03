@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import asyncio
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from datetime import datetime
 
 from call_analytics.service.ports import (
@@ -180,6 +181,11 @@ class InMemoryDashboardRepository(DashboardRepository):
         self._operators = list(operators)
         self._calls = list(calls)
         self._processing = dict(processing or {})
+
+    async def watch_revision(self) -> AsyncGenerator[int, None]:
+        while True:
+            yield hash(repr((self._summary, self._operators, self._calls, self._processing)))
+            await asyncio.sleep(1)
 
     async def summary(self, filters: DashboardFilter) -> DashboardSummary:
         del filters

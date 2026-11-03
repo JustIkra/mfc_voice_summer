@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from datetime import datetime
 
 from call_analytics.service.dashboard import (
@@ -108,6 +108,10 @@ class SyncRunRepository(ABC):
 
 
 class DashboardRepository(ABC):
+    @abstractmethod
+    def watch_revision(self) -> AsyncGenerator[int, None]:
+        raise NotImplementedError
+
     @abstractmethod
     async def summary(self, filters: DashboardFilter) -> DashboardSummary:
         raise NotImplementedError

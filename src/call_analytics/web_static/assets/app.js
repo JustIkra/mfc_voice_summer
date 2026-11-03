@@ -53,6 +53,10 @@ const nodes = {
 };
 
 const customSelects = [...document.querySelectorAll("[data-custom-select]")].map(setupCustomSelect);
+let eventSource = null;
+let liveConnected = false;
+let liveDirty = false;
+let liveTimer = null;
 
 initializeDates();
 
@@ -104,6 +108,48 @@ document.querySelector("#syncStatus").addEventListener("click", () => {
 });
 
 window.setInterval(pollSyncStatus, 10000);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) stopLiveUpdates();
+  else {
+    startLiveUpdates();
+    scheduleLiveRefresh();
+  }
+});
+window.addEventListener("pagehide", stopLiveUpdates);
+window.addEventListener("pageshow", () => {
+  startLiveUpdates();
+});
+
+function startLiveUpdates() {
+  if (document.hidden || eventSource || !window.EventSource) return;
+  eventSource = new EventSource("/api/dashboard/events");
+  eventSource.addEventListener("open", () => {
+    liveConnected = true;
+  });
+  eventSource.addEventListener("error", () => {
+    liveConnected = false;
+  });
+  eventSource.addEventListener("dashboard-changed", () => scheduleLiveRefresh());
+}
+
+function stopLiveUpdates() {
+  eventSource?.close();
+  eventSource = null;
+  liveConnected = false;
+  window.clearTimeout(liveTimer);
+  liveTimer = null;
+}
+
+function scheduleLiveRefresh(delay = 250) {
+  liveDirty = true;
+  if (document.hidden || liveTimer !== null) return;
+  liveTimer = window.setTimeout(() => {
+    liveTimer = null;
+    if (document.hidden || !liveDirty || state.controller) return;
+    liveDirty = false;
+    refresh({ background: true });
+  }, delay);
+}
 
 function setupCustomSelect(control) {
   const select = {
@@ -201,6 +247,10 @@ function customSelectOptions(select) {
 
 async function pollSyncStatus() {
   if (document.hidden) return;
+  if (!liveConnected) {
+    scheduleLiveRefresh();
+    return;
+  }
   try {
     renderSync(await requestJson("/api/sync/status"));
   } catch {
@@ -208,11 +258,16 @@ async function pollSyncStatus() {
   }
 }
 
-async function refresh({ keepOperators = false } = {}) {
+async function refresh({ keepOperators = false, background = false } = {}) {
+  if (background && state.controller) {
+    scheduleLiveRefresh();
+    return;
+  }
   if (state.controller) state.controller.abort();
   const controller = new AbortController();
   state.controller = controller;
-  renderLoading();
+  if (!background) renderLoading();
+  let retryDelay = 250;
   try {
     const filterParams = buildParams();
     const callParams = buildParams({ includePage: true });
@@ -238,8 +293,18 @@ async function refresh({ keepOperators = false } = {}) {
     renderSync(sync);
   } catch (error) {
     if (error.name === "AbortError") return;
-    renderError(error.message);
-    showToast(error.message);
+    if (background) {
+      liveDirty = true;
+      retryDelay = 5000;
+    } else {
+      renderError(error.message);
+      showToast(error.message);
+    }
+  } finally {
+    if (state.controller === controller) {
+      state.controller = null;
+      if (liveDirty) scheduleLiveRefresh(retryDelay);
+    }
   }
 }
 
@@ -325,7 +390,7 @@ function renderSummary() {
 
 function renderOperators() {
   setText("operatorCount", `${state.operators.length} человек`);
-  const selected = state.filters.operatorExtension;
+  const selected = nodes.operator.value;
   const options = [
     { value: "", label: "Все операторы" },
     ...state.operators.map((operator) => ({
@@ -659,3 +724,4 @@ function escapeHtml(value) {
 }
 
 refresh();
+startLiveUpdates();

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -272,3 +273,41 @@ def test_sync_status_reports_never_before_first_run() -> None:
             "state": "ok",
         },
     }
+
+
+def test_dashboard_events_invalidate_on_connect_and_changes_and_close_reader(monkeypatch) -> None:
+    closed = []
+
+    async def revisions(self) -> AsyncGenerator[int, None]:
+        try:
+            for revision in (1, 1, 2, 2):
+                yield revision
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(InMemoryDashboardRepository, "watch_revision", revisions, raising=False)
+
+    response = build_client().get("/api/dashboard/events")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["x-accel-buffering"] == "no"
+    assert "retry: 2000\n\n" in response.text
+    assert response.text.count("event: dashboard-changed\ndata: {}\n\n") == 2
+    assert closed == [True]
+
+
+def test_dashboard_events_send_idle_heartbeats(monkeypatch) -> None:
+    async def revisions(self) -> AsyncGenerator[int, None]:
+        yield 1
+        yield 1
+
+    monkeypatch.setattr(InMemoryDashboardRepository, "watch_revision", revisions, raising=False)
+    monkeypatch.setattr("call_analytics.web._HEARTBEAT_SECONDS", 0, raising=False)
+
+    response = build_client().get("/api/dashboard/events")
+
+    assert response.status_code == 200
+    assert response.text.count("event: dashboard-changed") == 1
+    assert ": keep-alive\n\n" in response.text

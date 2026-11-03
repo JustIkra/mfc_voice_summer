@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from sqlite3 import ProgrammingError
 
 import pytest
 
@@ -205,3 +206,40 @@ async def test_list_calls_supports_oldest_and_newest_sorting(tmp_path: Path) -> 
 
     assert [item.call_id for item in ascending.items] == ["cdr:1", "cdr:2"]
     assert [item.call_id for item in descending.items] == ["cdr:2", "cdr:1"]
+
+
+async def test_revision_observes_external_commits_without_timestamps_or_count_changes(
+    tmp_path: Path,
+) -> None:
+    repository = _repository(tmp_path)
+    revisions = repository.watch_revision()
+    try:
+        initial = await anext(revisions)
+        assert await anext(revisions) == initial
+
+        writer = SqliteDatabase(tmp_path / "calls.sqlite3")
+        with writer.connect() as connection:
+            connection.execute("UPDATE reports SET summary = 'Updated' WHERE call_id = 'cdr:1'")
+            assert await anext(revisions) == initial
+
+        updated = await anext(revisions)
+        assert updated != initial
+        assert await anext(revisions) == updated
+        page = await repository.list_calls(CallPageRequest(DashboardFilter(DATE_FROM, DATE_TO)))
+        assert page.items[0].summary == "Updated"
+    finally:
+        await revisions.aclose()
+
+
+async def test_revision_reader_closes_its_connection(tmp_path: Path, monkeypatch) -> None:
+    database = SqliteDatabase(tmp_path / "calls.sqlite3")
+    database.migrate()
+    connection = database.connect(check_same_thread=False)
+    monkeypatch.setattr(database, "connect", lambda **kwargs: connection)
+    revisions = SqliteDashboardRepository(database).watch_revision()
+
+    await anext(revisions)
+    await revisions.aclose()
+
+    with pytest.raises(ProgrammingError, match="closed database"):
+        connection.execute("SELECT 1")

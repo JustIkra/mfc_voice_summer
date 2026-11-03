@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -116,6 +116,9 @@ class DashboardService:
 
     async def summary(self, filters: DashboardFilter) -> DashboardSummary:
         return await self._dashboard.summary(filters)
+
+    def watch_revision(self) -> AsyncGenerator[int, None]:
+        return self._dashboard.watch_revision()
 
     async def operators(self, filters: DashboardFilter) -> Sequence[OperatorSummary]:
         return await self._dashboard.operators(filters)

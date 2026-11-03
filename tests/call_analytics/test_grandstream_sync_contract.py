@@ -17,6 +17,7 @@ def test_public_openapi_has_no_recording_or_job_mutations() -> None:
         "/api/calls/{call_id}/report",
         "/api/calls/{call_id}/report.pdf",
         "/api/dashboard/summary",
+        "/api/dashboard/events",
         "/api/operators",
         "/api/sync/status",
         "/favicon.ico",
