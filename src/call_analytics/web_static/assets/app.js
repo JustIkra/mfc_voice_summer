@@ -25,6 +25,8 @@ const labels = {
 const emotionLabels = {
   neutral: "Спокойствие",
   happy: "Позитив",
+  positive: "Позитив",
+  other: "Другая категория",
   angry: "Раздражение",
   sad: "Грусть",
   fearful: "Тревога",

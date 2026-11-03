@@ -17,6 +17,8 @@ class EmotionLabel(Enum):
     FEARFUL = auto()
     DISGUSTED = auto()
     SURPRISED = auto()
+    POSITIVE = auto()
+    OTHER = auto()
 
 
 @dataclass(frozen=True, slots=True)

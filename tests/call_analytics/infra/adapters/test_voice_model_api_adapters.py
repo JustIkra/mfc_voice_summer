@@ -273,3 +273,69 @@ async def test_emotion_recognizer_maps_segment_emotions_with_speaker_labels() ->
     assert emotions.segments[0].speaker == "SPEAKER_01"
     assert emotions.segments[0].label is EmotionLabel.ANGRY
     assert emotions.segments[0].scores[EmotionLabel.ANGRY] == 0.7
+
+
+@pytest.mark.parametrize(
+    ("label", "distribution", "expected_label"),
+    [
+        (
+            "positive",
+            {"neutral": 0.1, "angry": 0.2, "positive": 0.6, "sad": 0.05, "other": 0.05},
+            "POSITIVE",
+        ),
+        (
+            "other",
+            {"neutral": 0.1, "angry": 0.2, "positive": 0.05, "sad": 0.05, "other": 0.6},
+            "OTHER",
+        ),
+        (
+            "angry",
+            {"neutral": 0.1, "angry": 0.6, "positive": 0.2, "sad": 0.05, "other": 0.05},
+            "ANGRY",
+        ),
+    ],
+)
+async def test_emotion_recognizer_preserves_dusha_classes_and_probability_mass(
+    label: str, distribution: dict[str, float], expected_label: str
+) -> None:
+    async def fake_post_json(url: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
+        return {
+            "model": "xbgoose/hubert-large-speech-emotion-recognition-russian-dusha-finetuned",
+            "segments": [
+                {
+                    "start": 0.0,
+                    "end": 1.0,
+                    "speaker": "SPEAKER_01",
+                    "label": label,
+                    "score": 0.6,
+                    "distribution": distribution,
+                }
+            ],
+        }
+
+    recognizer = VoiceModelEmotionRecognizer(
+        base_url="http://emotion.local",
+        post_json=fake_post_json,
+        audio_stager=FakeAudioStager(),
+    )
+    diarized = DiarizedTranscript(
+        recording_id=RID,
+        segments=(
+            DiarizedSegment(
+                span=span(0.0, 1.0),
+                role=SpeakerRole.UNKNOWN,
+                text="",
+                speaker="SPEAKER_01",
+            ),
+        ),
+    )
+
+    emotions = await recognizer.recognize(
+        AudioBlob(data=b"x", codec="wav", layout=ChannelLayout.MONO), diarized
+    )
+
+    segment = emotions.segments[0]
+    assert segment.label.name == expected_label
+    assert segment.score == 0.6
+    assert {key.name.lower(): score for key, score in segment.scores.items()} == distribution
+    assert sum(segment.scores.values()) == pytest.approx(1.0)

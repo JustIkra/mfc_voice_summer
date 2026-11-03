@@ -28,6 +28,18 @@ TRANSCRIBE → DIARIZE → EMOTION → REPORT
 
 Model services являются долгоживущими HTTP-процессами. Pipeline не управляет их lifecycle.
 
+The configured HuBERT/DUSHA emotion model returns five classes: `neutral`,
+`angry`, `positive`, `sad` and `other`. The worker preserves each class and its
+score separately, including `POSITIVE` and `OTHER` in the domain model. Existing
+`happy` labels remain supported for compatible inputs. The complete distribution
+is attached to the synchronized dialogue sent to Qwen. `other` means another
+model category; it does not mean neutral speech or missing data. The website and
+PDF localize `positive` as «Позитив» and `other` as «Другая категория».
+
+This conversion fix does not change model weights, the Qwen prompt, satisfaction
+criteria or resolution criteria. It requires updated worker code; existing saved
+reports do not change automatically.
+
 Рабочие данные находятся только в `.staging/jobs/<sha256>/`. При success/failure/skip/cancel каталог удаляется. После crash interrupted job сбрасывает completed stages, очищает workspace и начинает с TRANSCRIBE.
 
 ## Persistence

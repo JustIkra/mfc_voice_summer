@@ -307,6 +307,8 @@ def _emotion_values(value: object) -> str:
     labels = {
         "neutral": "спокойствие",
         "happy": "позитив",
+        "positive": "позитив",
+        "other": "другая категория",
         "angry": "раздражение",
         "sad": "грусть",
         "fearful": "тревога",

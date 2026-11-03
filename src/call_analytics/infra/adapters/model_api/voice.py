@@ -169,6 +169,7 @@ class VoiceModelEmotionRecognizer(_VoiceModelClient, EmotionRecognizer):
         mapping = {
             "NEUTRAL": EmotionLabel.NEUTRAL,
             "HAPPY": EmotionLabel.HAPPY,
+            "POSITIVE": EmotionLabel.POSITIVE,
             "ANGRY": EmotionLabel.ANGRY,
             "SAD": EmotionLabel.SAD,
             "SADNESS": EmotionLabel.SAD,
@@ -178,6 +179,7 @@ class VoiceModelEmotionRecognizer(_VoiceModelClient, EmotionRecognizer):
             "DISGUST": EmotionLabel.DISGUSTED,
             "SURPRISED": EmotionLabel.SURPRISED,
             "SURPRISE": EmotionLabel.SURPRISED,
+            "OTHER": EmotionLabel.OTHER,
         }
         return mapping.get(normalized, EmotionLabel.NEUTRAL)
 
