@@ -28,6 +28,9 @@ TRANSCRIBE → DIARIZE → EMOTION → REPORT
 
 Model services являются долгоживущими HTTP-процессами. Pipeline не управляет их lifecycle.
 
+See the [Qwen report contract](qwen-report-contract.md) for the output schema and
+the boundary between report instructions and structured-output constraints.
+
 The configured HuBERT/DUSHA emotion model returns five classes: `neutral`,
 `angry`, `positive`, `sad` and `other`. The worker preserves each class and its
 score separately, including `POSITIVE` and `OTHER` in the domain model. Existing
@@ -38,7 +41,10 @@ PDF localize `positive` as «Позитив» and `other` as «Другая ка
 
 This conversion fix does not change model weights, the Qwen prompt, satisfaction
 criteria or resolution criteria. It requires updated worker code; existing saved
-reports do not change automatically.
+reports do not change automatically. The request and expected report fields are
+defined by `QwenReportGenerator._messages` and `REPORT_JSON_SCHEMA` in
+`src/call_analytics/infra/adapters/model_api/qwen.py`. The source now uses
+`response_format=json_schema`; see the contract above for the rollout boundary.
 
 Рабочие данные находятся только в `.staging/jobs/<sha256>/`. При success/failure/skip/cancel каталог удаляется. После crash interrupted job сбрасывает completed stages, очищает workspace и начинает с TRANSCRIBE.
 

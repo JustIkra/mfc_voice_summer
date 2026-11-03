@@ -26,6 +26,77 @@ from domain import (
     Transcript,
 )
 
+REPORT_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "file": {"type": "string"},
+        "client_speaker": {
+            "type": "string",
+            "enum": ["SPEAKER_00", "SPEAKER_01", "unknown"],
+        },
+        "operator_speaker": {
+            "type": "string",
+            "enum": ["SPEAKER_00", "SPEAKER_01", "unknown"],
+        },
+        "caller_name": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "value": {"type": "string"},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            },
+            "required": ["value", "confidence"],
+        },
+        "question_resolved": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "value": {"type": "string", "enum": ["yes", "no", "partial", "unknown"]},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                "evidence": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["value", "confidence", "evidence"],
+        },
+        "client_satisfaction": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "value": {
+                    "type": "string",
+                    "enum": ["satisfied", "neutral", "dissatisfied", "unknown"],
+                },
+                "score_1_5": {"type": "integer", "minimum": 0, "maximum": 5},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                "evidence": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["value", "score_1_5", "confidence", "evidence"],
+        },
+        "emotional_assessment": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "overall": {"type": "string"},
+                "client_emotions": {"type": "array", "items": {"type": "string"}},
+                "operator_emotions": {"type": "array", "items": {"type": "string"}},
+                "evidence": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["overall", "client_emotions", "operator_emotions", "evidence"],
+        },
+        "summary": {"type": "string"},
+    },
+    "required": [
+        "file",
+        "client_speaker",
+        "operator_speaker",
+        "caller_name",
+        "question_resolved",
+        "client_satisfaction",
+        "emotional_assessment",
+        "summary",
+    ],
+}
+
 
 def extract_json_object(message: dict[str, Any]) -> dict[str, Any]:
     content = message.get("content")
@@ -68,7 +139,14 @@ class QwenReportGenerator(ReportGenerator):
             "messages": self._messages(dialogue, transcript.recording_id.value),
             "temperature": 0.1,
             "max_tokens": self._max_tokens,
-            "response_format": {"type": "json_object"},
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "call_report",
+                    "strict": True,
+                    "schema": REPORT_JSON_SCHEMA,
+                },
+            },
             "chat_template_kwargs": {"enable_thinking": False},
         }
         try:
@@ -95,7 +173,7 @@ class QwenReportGenerator(ReportGenerator):
             {
                 "role": "system",
                 "content": (
-                    "Ты аналитик качества звонков МФЦ. Верни только валидный JSON "
+                    "Ты аналитик качества звонков МФЦ. Подготовь отчёт "
                     "на русском языке. Не выдумывай факты: если данных недостаточно, "
                     "ставь unknown и объясняй почему. "
                     "SPEAKER_00/SPEAKER_01 — технические метки diarization, не роли. "
@@ -119,34 +197,6 @@ class QwenReportGenerator(ReportGenerator):
                     Аудит качества разметки:
                     {json.dumps(self._quality(dialogue), ensure_ascii=False)}
 
-                    Сформируй JSON со строго такими полями:
-                    {{
-                      "file": "...",
-                      "client_speaker": "SPEAKER_00|SPEAKER_01|unknown",
-                      "operator_speaker": "SPEAKER_00|SPEAKER_01|unknown",
-                      "caller_name": {{
-                        "value": "явно произнесённое имя|unknown",
-                        "confidence": 0.0
-                      }},
-                      "question_resolved": {{
-                        "value": "yes|no|partial|unknown",
-                        "confidence": 0.0,
-                        "evidence": ["..."]
-                      }},
-                      "client_satisfaction": {{
-                        "value": "satisfied|neutral|dissatisfied|unknown",
-                        "score_1_5": 0,
-                        "confidence": 0.0,
-                        "evidence": ["..."]
-                      }},
-                      "emotional_assessment": {{
-                        "overall": "...",
-                        "client_emotions": ["..."],
-                        "operator_emotions": ["..."],
-                        "evidence": ["..."]
-                      }},
-                      "summary": "..."
-                    }}
                     """
                 ).strip(),
             },

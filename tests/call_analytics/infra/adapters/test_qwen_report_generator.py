@@ -36,7 +36,7 @@ def test_extract_json_object_rejects_reasoning_without_final_json() -> None:
 
 
 @pytest.mark.asyncio
-async def test_qwen_report_prompt_contains_dialogue_and_disables_thinking() -> None:
+async def test_qwen_report_uses_schema_and_preserves_dialogue_and_generation_settings() -> None:
     captured: dict[str, Any] = {}
 
     async def fake_post_json(url: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
@@ -74,10 +74,7 @@ async def test_qwen_report_prompt_contains_dialogue_and_disables_thinking() -> N
                             "operator_emotions": ["neutral"],
                             "evidence": ["SER happy на клиентской реплике."]
                           },
-                          "summary": "Клиента записали на приём.",
-                          "key_points": ["лишнее поле"],
-                          "risks": ["лишнее поле"],
-                          "recommendations": ["лишнее поле"]
+                          "summary": "Клиента записали на приём."
                         }
                         """,
                     }
@@ -150,7 +147,52 @@ async def test_qwen_report_prompt_contains_dialogue_and_disables_thinking() -> N
 
     report = await generator.generate(transcript, diarized, emotions)
 
+    response_format = captured["payload"]["response_format"]
+    assert response_format["type"] == "json_schema"
+    assert response_format["json_schema"]["name"] == "call_report"
+    assert response_format["json_schema"]["strict"] is True
+    schema = response_format["json_schema"]["schema"]
+    assert schema["type"] == "object"
+    assert schema["additionalProperties"] is False
+    assert set(schema["required"]) == {
+        "file",
+        "client_speaker",
+        "operator_speaker",
+        "caller_name",
+        "question_resolved",
+        "client_satisfaction",
+        "emotional_assessment",
+        "summary",
+    }
+    assert set(schema["properties"]) == set(schema["required"])
+    assert schema["properties"]["client_speaker"]["enum"] == [
+        "SPEAKER_00",
+        "SPEAKER_01",
+        "unknown",
+    ]
+    resolution_schema = schema["properties"]["question_resolved"]
+    assert resolution_schema["properties"]["value"]["enum"] == [
+        "yes",
+        "no",
+        "partial",
+        "unknown",
+    ]
+    assert resolution_schema["additionalProperties"] is False
+    assert set(resolution_schema["required"]) == {"value", "confidence", "evidence"}
+    satisfaction_schema = schema["properties"]["client_satisfaction"]
+    assert satisfaction_schema["properties"]["value"]["enum"] == [
+        "satisfied",
+        "neutral",
+        "dissatisfied",
+        "unknown",
+    ]
     prompt = captured["payload"]["messages"][1]["content"]
+    assert "Сформируй JSON" not in prompt
+    assert '"question_resolved"' not in prompt
+    assert '"client_satisfaction"' not in prompt
+    assert "Файл: call-1.wav" in prompt
+    assert "МФЦ здравствуйте" in prompt
+    assert "хочу записаться" in prompt
     assert "speaker_coverage=" in prompt
     assert "emotions=" in prompt
     assert "Аудит качества разметки" in prompt
