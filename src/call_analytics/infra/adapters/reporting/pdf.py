@@ -205,7 +205,7 @@ class ReportLabReportRenderer(ReportRenderer):
                 f"{operator.get('name', '')} / ID {operator.get('id', '')} / "
                 f"{operator.get('extension', '')}",
             ),
-            ("Звонящий", f"{caller.get('name') or 'Имя не определено'} / {caller.get('id', '')}"),
+            ("Заявитель / владелец записи", str(caller.get("name") or "Имя не определено")),
             (
                 "Эмоциональный окрас диалога",
                 _emotional_tone(emotional.get("value", analysis.get("satisfaction"))),

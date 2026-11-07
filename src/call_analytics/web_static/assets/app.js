@@ -485,7 +485,7 @@ function renderCalls() {
           <td>${formatDateTime(call.started_at)}</td>
           <td class="id">${escapeHtml(call.call_id)}</td>
           <td class="person"><strong>${escapeHtml(call.operator_name || "—")}</strong><small>Внутренний ${escapeHtml(call.operator_extension || "—")}</small></td>
-          <td class="person"><strong>${escapeHtml(callerName(call.caller_name))}</strong><small>${escapeHtml(call.caller_id || "Caller ID отсутствует")}</small></td>
+          <td class="person"><strong>${escapeHtml(callerName(call.caller_name))}</strong></td>
           <td>${escapeHtml(call.summary || "")}</td>
           <td class="id">${formatDuration(call.duration_seconds)}</td>
           <td>${renderCallAssessment(call)}</td>
@@ -646,7 +646,7 @@ function renderReport(report, { preserveAudio = false, legacy = false } = {}) {
     ${compatible ? renderReview(review) : ""}
     <section class="report-meta">
       ${meta("Оператор", `${operator.name || "—"} · ID ${operator.id || "—"} · ${operator.extension || "—"}`)}
-      ${meta("Заявитель / владелец записи", `${callerName(caller.name)} · ${caller.id || "Caller ID отсутствует"}`)}
+      ${meta("Заявитель / владелец записи", callerName(caller.name))}
       ${meta("Дата", formatDateTime(call.started_at))}
       ${meta("Длительность", formatDuration(call.duration_seconds))}
       ${meta("Файл", (call.recording_filenames || []).join(", ") || "—")}

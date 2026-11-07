@@ -380,7 +380,7 @@ h1 {
 
 .quality-ribbon .neutral {
   color: white;
-  background: var(--teal);
+  background: var(--amber);
 }
 
 .quality-ribbon .bad {
@@ -416,7 +416,7 @@ h1 {
 }
 
 .swatch.neutral {
-  background: var(--teal);
+  background: var(--amber);
 }
 
 .swatch.bad {
@@ -825,8 +825,8 @@ td {
 }
 
 .pill.neutral {
-  color: var(--teal);
-  background: var(--teal-soft);
+  color: #805c18;
+  background: #f6e8c8;
 }
 
 .pill.negative {
