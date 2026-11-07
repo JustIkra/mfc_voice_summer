@@ -12,7 +12,7 @@ from call_analytics.service.ports import (
     ProcessingQueue,
     RecordingWorkspace,
 )
-from domain import JobStatus
+from domain import JobStatus, RecordingId
 
 
 class ProcessingWorker:
@@ -51,11 +51,17 @@ class ProcessingWorker:
                 return False
             self._next_pending_reconcile_at = now + self._pending_reconcile_interval_seconds
             for job in await self._jobs.list_by_status(JobStatus.PENDING):
-                await self._queue.publish(job.recording_id)
+                await self._queue.publish(job.recording_id, started_at=job.call_started_at)
             return False
 
         try:
-            processing = self._pipeline.process(message.recording_id)
+            recording_id = await self._select_recording(message)
+        except Exception:
+            await self._queue.reject(message, requeue=True)
+            raise
+
+        try:
+            processing = self._pipeline.process(recording_id)
             if self._processing_timeout_seconds is None:
                 job = await processing
             else:
@@ -64,11 +70,11 @@ class ProcessingWorker:
                     timeout=self._processing_timeout_seconds,
                 )
         except TimeoutError:
-            await self._retry_timed_out(message)
+            await self._retry_timed_out(message, recording_id)
             return True
         except Exception:
             if self._workspace is not None:
-                await self._workspace.clear(message.recording_id)
+                await self._workspace.clear(recording_id)
             await self._queue.reject(message, requeue=self._requeue_failed)
             raise
         if job.status in {JobStatus.DONE, JobStatus.CANCELED, JobStatus.SKIPPED_EMPTY}:
@@ -77,8 +83,23 @@ class ProcessingWorker:
             await self._queue.reject(message, requeue=self._requeue_failed)
         return True
 
-    async def _retry_timed_out(self, message: ProcessingMessage) -> None:
-        job = await self._jobs.get(message.recording_id.value)
+    async def _select_recording(self, message: ProcessingMessage) -> RecordingId:
+        original = await self._jobs.get(message.recording_id.value)
+        if original is None or original.status is not JobStatus.PENDING:
+            return message.recording_id
+        newest = await self._jobs.newest_pending()
+        if newest is None or newest.recording_id == message.recording_id:
+            return message.recording_id
+        original = await self._jobs.get(message.recording_id.value)
+        if original is not None and original.status is JobStatus.PENDING:
+            await self._queue.publish(
+                original.recording_id,
+                started_at=original.call_started_at or message.started_at,
+            )
+        return newest.recording_id
+
+    async def _retry_timed_out(self, message: ProcessingMessage, recording_id: RecordingId) -> None:
+        job = await self._jobs.get(recording_id.value)
         await self._queue.reject(message, requeue=False)
         if job is None or job.status is not JobStatus.RUNNING:
             return
@@ -98,13 +119,13 @@ class ProcessingWorker:
             return
         recovered = job.recover_interrupted()
         await self._jobs.save(recovered)
-        await self._queue.publish(recovered.recording_id)
+        await self._queue.publish(recovered.recording_id, started_at=recovered.call_started_at)
 
     async def recover_interrupted_jobs(self) -> int:
         recovered = 0
         for job in await self._jobs.list_by_status(JobStatus.RUNNING):
             await self._jobs.save(job.recover_interrupted())
-            await self._queue.publish(job.recording_id)
+            await self._queue.publish(job.recording_id, started_at=job.call_started_at)
             recovered += 1
         return recovered
 
@@ -132,7 +153,7 @@ class ProcessingWorker:
                 continue
             recovered = job.recover_interrupted()
             await self._jobs.save(recovered)
-            await self._queue.publish(recovered.recording_id)
+            await self._queue.publish(recovered.recording_id, started_at=recovered.call_started_at)
             requeued += 1
         return requeued, exhausted
 

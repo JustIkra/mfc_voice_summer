@@ -274,6 +274,13 @@ class JobRepository(ABC):
     async def list_by_status(self, status: JobStatus) -> Sequence[CallProcessingJob]:
         """Список job в указанном статусе."""
 
+    async def newest_pending(self) -> CallProcessingJob | None:
+        return max(
+            await self.list_by_status(JobStatus.PENDING),
+            key=lambda job: (job.call_started_at or job.created_at, job.recording_id.value),
+            default=None,
+        )
+
     @abstractmethod
     async def list_stale_running(self, older_than: datetime) -> Sequence[CallProcessingJob]:
         """RUNNING jobs, которые не обновлялись после указанного времени."""
@@ -353,11 +360,14 @@ class ProcessingQueueError(Exception):
 class ProcessingMessage(NamedTuple):
     recording_id: RecordingId
     delivery_tag: str
+    started_at: datetime | None = None
 
 
 class ProcessingQueue(ABC):
     @abstractmethod
-    async def publish(self, recording_id: RecordingId) -> None:
+    async def publish(
+        self, recording_id: RecordingId, *, started_at: datetime | None = None
+    ) -> None:
         """Publish a recording id for asynchronous processing."""
 
     @abstractmethod

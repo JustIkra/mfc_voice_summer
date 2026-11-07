@@ -7,27 +7,121 @@
     <link rel="icon" href="/assets/brand/favicon.ico" sizes="16x16 32x32 48x48" />
     <link rel="icon" href="/assets/brand/favicon.svg" type="image/svg+xml" sizes="any" />
     <link rel="apple-touch-icon" href="/assets/brand/apple-touch-icon.png" sizes="180x180" />
-    <link rel="stylesheet" href="/assets/app.css?v=brand-20261103-1" />
+    <link rel="stylesheet" href="/assets/app.css?v=report-versions-20261106-1" />
+    <link rel="stylesheet" href="/assets/access.css?v=profile-20261106-1" />
+    <link rel="stylesheet" href="/assets/interactions.css?v=motion-20261106-1" />
   </head>
   <body>
     <main class="shell">
       <header class="topbar">
-        <div class="brand">
-          <img class="brand-mark" src="/assets/brand/logo.svg" width="64" height="64" alt="" />
-          <div class="brand-copy">
-            <strong>Контроль качества звонков</strong>
-            <span>Очередь 6500 · внутренний контур</span>
+        <div class="brand-group">
+          <div class="main-menu" id="mainMenu" hidden>
+            <button class="menu-toggle" id="menuToggle" type="button" aria-label="Главное меню" aria-controls="navigationDialog" aria-haspopup="dialog" aria-expanded="false">
+              <span class="menu-icon" aria-hidden="true"><span></span><span></span><span></span></span>
+            </button>
+            <dialog class="navigation-dialog" id="navigationDialog" aria-labelledby="navigationTitle">
+              <nav class="navigation-panel" id="navigationPanel" aria-label="Главное меню">
+                <div class="navigation-heading">
+                  <h2 id="navigationTitle">Навигация</h2>
+                  <button class="menu-toggle" id="closeNavigation" type="button" aria-label="Закрыть меню">
+                    <span class="menu-icon is-close" aria-hidden="true"><span></span><span></span><span></span></span>
+                  </button>
+                </div>
+                <p class="menu-username" id="sessionUsername"></p>
+                <p class="menu-role" id="sessionRole"></p>
+                <button id="navCalls" type="button">Звонки</button>
+                <button id="navProfile" type="button" hidden>Профиль</button>
+                <button id="navUsers" type="button" hidden>Пользователи</button>
+                <button id="openCriteria" class="navigation-help" type="button" aria-haspopup="dialog" aria-controls="criteriaDialog">Критерии оценки модели</button>
+                <button id="logout" class="menu-logout" type="button">Выйти</button>
+              </nav>
+            </dialog>
+          </div>
+          <div class="brand">
+            <img class="brand-mark" src="/assets/brand/logo.svg" width="64" height="64" alt="" />
+            <div class="brand-copy"><strong>МФЦ</strong><span>Анализ звонков</span></div>
           </div>
         </div>
-        <button class="system-state" id="syncStatus" type="button">Синхронизация не запускалась</button>
+        <button class="system-state" id="syncStatus" type="button" hidden>Синхронизация не запускалась</button>
       </header>
+      <aside class="password-age-notice" id="passwordAgeNotice" hidden aria-label="Напоминание о пароле">
+        <span class="pill">Паролю 60+ дней</span><button class="button ghost" id="openPasswordProfile" type="button">Перейти в профиль</button>
+      </aside>
+
+      <section class="auth-stage" id="authView" aria-label="Доступ к системе">
+        <div class="access-card" id="accessStatus" role="status"><h1>Вход в систему</h1><p id="accessMessage">Проверяем вход…</p><button class="button primary" id="retryAccess" type="button" hidden>Повторить</button></div>
+        <form class="access-card access-form" id="loginForm" hidden>
+          <h1>Вход в систему</h1>
+          <p>Введите логин и пароль, которые выдал администратор.</p>
+          <label class="access-field">Логин<input id="loginUsername" name="username" autocomplete="username" placeholder="Введите логин" maxlength="128" required /></label>
+          <label class="access-field">Пароль<span class="password-input"><input id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Введите пароль" maxlength="1024" required /><button type="button" data-password-toggle="loginPassword" aria-pressed="false" aria-controls="loginPassword">Показать</button></span></label>
+          <p class="field-error" id="loginError" role="alert"></p>
+          <button class="button primary" id="loginSubmit" type="submit">Войти</button>
+          <p class="field-help">Доступ предоставляет администратор</p>
+        </form>
+        <form class="access-card access-form" id="passwordForm" novalidate hidden>
+          <h1>Создайте новый пароль</h1>
+          <p id="passwordExplanation">Временный пароль действует только до первой смены.</p>
+          <label class="access-field">Новый пароль<span class="password-input"><input id="newPassword" name="new_password" type="password" autocomplete="new-password" minlength="15" maxlength="1024" aria-describedby="passwordRules newPasswordError" required /><button type="button" data-password-toggle="newPassword" aria-pressed="false" aria-controls="newPassword">Показать</button></span></label>
+          <ul class="password-rules" id="passwordRules"><li id="passwordRule-length">Минимум 15 символов</li><li id="passwordRule-special">Минимум один спецсимвол</li><li id="passwordRule-clean">Без пробелов</li></ul>
+          <p class="field-error" id="newPasswordError" role="alert"></p>
+          <label class="access-field">Повторите новый пароль<span class="password-input"><input id="confirmPassword" name="confirm_password" type="password" autocomplete="new-password" maxlength="1024" aria-describedby="confirmPasswordError" required /><button type="button" data-password-toggle="confirmPassword" aria-pressed="false" aria-controls="confirmPassword">Показать</button></span></label>
+          <p class="field-error" id="confirmPasswordError" role="alert"></p>
+          <button class="button primary" id="passwordSubmit" type="submit">Сохранить новый пароль</button>
+          <button class="access-logout" id="changeLogout" type="button">Выйти</button>
+        </form>
+        <section class="access-card access-form" id="passwordChanged" hidden aria-labelledby="passwordChangedTitle">
+          <h1 id="passwordChangedTitle">Пароль изменён</h1>
+          <p>Новый пароль сохранён. Вы можете менять его в профиле в любое время.</p>
+          <p class="success-notice" role="status"><span aria-hidden="true">✓</span> Пароль успешно изменён</p>
+          <button class="button primary" id="continueToCalls" type="button">Перейти к звонкам</button>
+        </section>
+      </section>
+      <section class="profile-view" id="profileView" hidden aria-labelledby="profileTitle">
+        <header class="users-heading"><h1 id="profileTitle" tabindex="-1">Профиль</h1><p>Личные данные и безопасность учётной записи</p></header>
+        <div class="profile-grid">
+          <form class="profile-card access-form" id="profileForm">
+            <h2>Личные данные</h2>
+            <dl class="profile-meta"><div><dt>Логин:</dt><dd id="profileUsername"></dd></div><div><dt>Роль:</dt><dd id="profileRole"></dd></div><div><dt>Пароль обновлён:</dt><dd id="profilePasswordDate"></dd></div></dl>
+            <label class="access-field">Имя<input id="profileFirstName" name="first_name" maxlength="128" autocomplete="given-name" /></label>
+            <label class="access-field">Фамилия<input id="profileLastName" name="last_name" maxlength="128" autocomplete="family-name" /></label>
+            <p class="field-error" id="profileError" role="alert"></p>
+            <p class="success-notice" id="profileFeedback" role="status"></p>
+            <button class="button primary" id="profileSubmit" type="submit">Сохранить личные данные</button>
+          </form>
+          <form class="profile-card access-form" id="profilePasswordForm" novalidate>
+            <h2>Смена пароля</h2>
+            <p>Пароль можно изменить в любое время. Ограничений на частоту смены нет.</p>
+            <p class="warning-notice" id="profilePasswordWarning" role="status" hidden>Пароль не менялся 60 дней или больше. Рекомендуем обновить его в профиле.</p>
+            <label class="access-field">Текущий пароль<span class="password-input"><input id="profileCurrentPassword" name="current_password" type="password" autocomplete="current-password" maxlength="1024" aria-describedby="profileCurrentPasswordError" required /><button type="button" data-password-toggle="profileCurrentPassword" aria-pressed="false" aria-controls="profileCurrentPassword">Показать</button></span></label>
+            <p class="field-error" id="profileCurrentPasswordError" role="alert"></p>
+            <label class="access-field">Новый пароль<span class="password-input"><input id="profileNewPassword" name="new_password" type="password" autocomplete="new-password" maxlength="1024" aria-describedby="profilePasswordRules profileNewPasswordError" required /><button type="button" data-password-toggle="profileNewPassword" aria-pressed="false" aria-controls="profileNewPassword">Показать</button></span></label>
+            <p class="field-error" id="profileNewPasswordError" role="alert"></p>
+            <label class="access-field">Повторите новый пароль<span class="password-input"><input id="profileConfirmPassword" name="confirm_password" type="password" autocomplete="new-password" maxlength="1024" aria-describedby="profileConfirmPasswordError" required /><button type="button" data-password-toggle="profileConfirmPassword" aria-pressed="false" aria-controls="profileConfirmPassword">Показать</button></span></label>
+            <p class="field-error" id="profileConfirmPasswordError" role="alert"></p>
+            <ul class="password-rules" id="profilePasswordRules"><li id="profilePasswordRule-length">Минимум 15 символов</li><li id="profilePasswordRule-special">Минимум один спецсимвол</li><li id="profilePasswordRule-different">Отличается от текущего</li><li id="profilePasswordRule-clean">Без пробелов</li></ul>
+            <p class="field-help">Рекомендуем обновлять пароль каждые 60 дней. Это напоминание, а не ограничение доступа.</p>
+            <p class="success-notice" id="profilePasswordFeedback" role="status"></p>
+            <button class="button primary" id="profilePasswordSubmit" type="submit">Обновить пароль</button>
+          </form>
+        </div>
+      </section>
+      <section class="users-view" id="usersView" hidden aria-labelledby="usersTitle">
+        <header class="users-heading"><h1 id="usersTitle">Пользователи</h1><p id="userCount"></p><button class="button primary" id="createUser" type="button">Создать пользователя</button></header>
+        <p class="users-feedback" id="usersFeedback" role="status"></p>
+        <div class="users-error"><p class="field-error" id="usersError" role="alert"></p><button class="button ghost" id="retryUsers" type="button" hidden>Повторить загрузку</button></div>
+        <table class="users-table"><thead><tr><th>Сотрудник</th><th>Роль</th><th>Статус</th><th>Смена пароля</th><th>Действия</th></tr></thead><tbody id="usersList"></tbody></table>
+      </section>
+      <div id="dashboardView" hidden>
+      <p class="contract-notice" id="contractNotice" role="status" hidden>Сервер использует прежний формат оценки. Новые эмоциональные показатели и фильтры по ним пока недоступны. Данные и PDF относятся к прежним отчётам.</p>
 
       <section class="hero" aria-labelledby="pageTitle">
         <div class="hero-grid">
           <div>
             <p class="eyebrow">Качество линии / выбранный период</p>
             <h1 id="pageTitle">Каждый звонок — понятный результат</h1>
-            <p class="hero-lead">Сводка по работе отдела, эмоциональному фону клиентов и результатам обращений. В журнале доступны отчёты и полные расшифровки.</p>
+            <p class="hero-lead">Сводка по работе отдела, эмоциональному окрасу диалогов и результатам обращений. В журнале доступны отчёты и полные расшифровки.</p>
+            <button class="button ghost hero-criteria" id="openDashboardCriteria" type="button" aria-haspopup="dialog" aria-controls="criteriaDialog">Критерии оценки модели</button>
           </div>
           <div class="hero-counter">
             <strong id="heroTotal">0</strong>
@@ -39,11 +133,13 @@
           <span class="good"></span>
           <span class="neutral"></span>
           <span class="bad"></span>
+          <span class="unknown"></span>
         </div>
-        <div class="quality-legend" aria-label="Распределение удовлетворённости">
-          <span><i class="swatch good"></i><span id="qualityGood">0% удовлетворены</span></span>
+        <div class="quality-legend" aria-label="Распределение эмоционального окраса">
+          <span><i class="swatch good"></i><span id="qualityGood">0% позитивно</span></span>
           <span><i class="swatch neutral"></i><span id="qualityNeutral">0% нейтрально</span></span>
           <span><i class="swatch bad"></i><span id="qualityBad">0% негативно</span></span>
+          <span><i class="swatch unknown"></i><span id="qualityUnknown">0% не определено</span></span>
         </div>
       </section>
 
@@ -51,21 +147,22 @@
         <article class="metric"><span>Готовых отчётов</span><strong id="metricTotal">0</strong><small>пустые записи исключены</small></article>
         <article class="metric"><span>Вопрос решён</span><strong id="metricResolved">0%</strong><small id="metricResolvedCount">0 разговоров</small></article>
         <article class="metric warn"><span>Средняя длительность</span><strong id="metricDuration">00:00</strong><small>минуты и секунды</small></article>
-        <article class="metric danger"><span>Негативный фон</span><strong id="metricAttention">0</strong><small>эмоциональная оценка клиента</small></article>
+        <article class="metric danger"><span>Негативный фон</span><strong id="metricAttention">0</strong><small>эмоциональный окрас диалога</small></article>
       </section>
 
       <section class="dashboard-grid">
         <article class="panel quality-panel">
-          <div class="panel-header"><div><h2>Эмоциональный фон клиентов</h2><p>Отдельно от результата обращения</p></div><span class="utility" id="qualityCount">0 отчётов</span></div>
-          <div class="quality-ribbon compact" aria-hidden="true">
+          <div class="panel-header"><div><h2>Эмоциональный окрас диалогов</h2><p>Отдельно от результата консультации</p></div><span class="utility" id="qualityCount">0 отчётов</span></div>
+          <div class="quality-ribbon compact" aria-label="Количество звонков по эмоциональному окрасу">
             <span class="good"><strong id="countGood">0</strong><small><b id="percentGood">0%</b> · Позитивно</small></span>
             <span class="neutral"><strong id="countNeutral">0</strong><small><b id="percentNeutral">0%</b> · Нейтрально</small></span>
             <span class="bad"><strong id="countBad">0</strong><small><b id="percentBad">0%</b> · Негативно</small></span>
+            <span class="unknown"><strong id="countUnknown">0</strong><small><b id="percentUnknown">0%</b> · Не определено</small></span>
           </div>
         </article>
 
         <article class="panel resolution-panel">
-          <div class="panel-header"><div><h2>Результат консультации</h2><p>Независимо от эмоций клиента</p></div><span class="utility" id="resolutionCount">0 отчётов</span></div>
+          <div class="panel-header"><div><h2>Результат консультации</h2><p>Независимо от эмоционального окраса</p></div><span class="utility" id="resolutionCount">0 отчётов</span></div>
           <div class="resolution-grid" aria-label="Распределение результата консультации">
             <span class="yes"><strong id="resolutionYes">0</strong><small><b id="resolutionYesPercent">0%</b> · Да</small></span>
             <span class="partial"><strong id="resolutionPartial">0</strong><small><b id="resolutionPartialPercent">0%</b> · Частично</small></span>
@@ -80,8 +177,30 @@
         </aside>
 
         <form class="filters journal-filters" id="filterForm">
-          <label>Дата с<input id="dateFrom" type="date" /></label>
-          <label>Дата по<input id="dateTo" type="date" /></label>
+          <div class="filter-control date-picker" data-date-picker>
+            <span class="field-label" id="dateFromLabel">Дата с</span>
+            <input id="dateFrom" type="hidden" />
+            <div class="date-trigger">
+              <input class="date-value" id="dateFromValue" type="text" inputmode="numeric" placeholder="дд.мм.гггг" maxlength="10" autocomplete="off" aria-labelledby="dateFromLabel" aria-describedby="dateFromError" />
+              <button class="date-open" id="dateFromTrigger" type="button" aria-label="Открыть календарь" aria-describedby="dateFromLabel" aria-haspopup="dialog" aria-expanded="false" aria-controls="dateFromCalendar">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M7 3v4m10-4v4M3 11h18" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+              </button>
+            </div>
+            <span class="field-error" id="dateFromError" aria-live="polite"></span>
+            <div class="calendar" id="dateFromCalendar" popover="auto" role="dialog" aria-labelledby="dateFromLabel"></div>
+          </div>
+          <div class="filter-control date-picker" data-date-picker>
+            <span class="field-label" id="dateToLabel">Дата по</span>
+            <input id="dateTo" type="hidden" />
+            <div class="date-trigger">
+              <input class="date-value" id="dateToValue" type="text" inputmode="numeric" placeholder="дд.мм.гггг" maxlength="10" autocomplete="off" aria-labelledby="dateToLabel" aria-describedby="dateToError" />
+              <button class="date-open" id="dateToTrigger" type="button" aria-label="Открыть календарь" aria-describedby="dateToLabel" aria-haspopup="dialog" aria-expanded="false" aria-controls="dateToCalendar">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M7 3v4m10-4v4M3 11h18" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+              </button>
+            </div>
+            <span class="field-error" id="dateToError" aria-live="polite"></span>
+            <div class="calendar" id="dateToCalendar" popover="auto" role="dialog" aria-labelledby="dateToLabel"></div>
+          </div>
           <div class="filter-control">
             <span class="field-label" id="operatorFieldLabel">Оператор</span>
             <div class="custom-select" id="operatorControl" data-custom-select>
@@ -95,17 +214,18 @@
             </div>
           </div>
           <div class="filter-control">
-            <span class="field-label" id="satisfactionFieldLabel">Эмоция клиента</span>
+            <span class="field-label" id="satisfactionFieldLabel">Эмоциональный окрас</span>
             <div class="custom-select" id="satisfactionControl" data-custom-select>
               <input id="satisfactionSelect" type="hidden" value="" />
-              <button class="custom-select-trigger" id="satisfactionTrigger" type="button" aria-labelledby="satisfactionFieldLabel satisfactionValue" aria-controls="satisfactionMenu" aria-haspopup="listbox" aria-expanded="false">
-                <span id="satisfactionValue">Все эмоции</span><span class="custom-select-chevron" aria-hidden="true"></span>
+              <button class="custom-select-trigger" id="satisfactionTrigger" type="button" disabled aria-labelledby="satisfactionFieldLabel satisfactionValue" aria-controls="satisfactionMenu" aria-haspopup="listbox" aria-expanded="false">
+                <span id="satisfactionValue">Все оценки</span><span class="custom-select-chevron" aria-hidden="true"></span>
               </button>
               <div class="custom-select-menu" id="satisfactionMenu" role="listbox" aria-labelledby="satisfactionFieldLabel" hidden>
-                <button type="button" role="option" data-select-value="" aria-selected="true">Все эмоции</button>
-                <button type="button" role="option" data-select-value="satisfied" aria-selected="false">Позитивная</button>
-                <button type="button" role="option" data-select-value="neutral" aria-selected="false">Нейтральная</button>
-                <button type="button" role="option" data-select-value="dissatisfied" aria-selected="false">Негативная</button>
+                <button type="button" role="option" data-select-value="" aria-selected="true">Все оценки</button>
+                <button type="button" role="option" data-select-value="positive" aria-selected="false">Позитивный</button>
+                <button type="button" role="option" data-select-value="neutral" aria-selected="false">Нейтральный</button>
+                <button type="button" role="option" data-select-value="negative" aria-selected="false">Негативный</button>
+                <button type="button" role="option" data-select-value="unknown" aria-selected="false">Не определено</button>
               </div>
             </div>
           </div>
@@ -122,6 +242,20 @@
                 <button type="button" role="option" data-select-value="partial" aria-selected="false">Частично</button>
                 <button type="button" role="option" data-select-value="no" aria-selected="false">Нет</button>
                 <button type="button" role="option" data-select-value="unknown" aria-selected="false">Не определено</button>
+              </div>
+            </div>
+          </div>
+          <div class="filter-control">
+            <span class="field-label" id="reviewFieldLabel">Проверка</span>
+            <div class="custom-select" id="reviewControl" data-custom-select>
+              <input id="reviewSelect" type="hidden" value="" />
+              <button class="custom-select-trigger" id="reviewTrigger" type="button" disabled aria-labelledby="reviewFieldLabel reviewValue" aria-controls="reviewMenu" aria-haspopup="listbox" aria-expanded="false">
+                <span id="reviewValue">Все отчёты</span><span class="custom-select-chevron" aria-hidden="true"></span>
+              </button>
+              <div class="custom-select-menu" id="reviewMenu" role="listbox" aria-labelledby="reviewFieldLabel" hidden>
+                <button type="button" role="option" data-select-value="" aria-selected="true">Все отчёты</button>
+                <button type="button" role="option" data-select-value="true" aria-selected="false">Требует проверки</button>
+                <button type="button" role="option" data-select-value="false" aria-selected="false">Без флага проверки</button>
               </div>
             </div>
           </div>
@@ -149,24 +283,68 @@
           <div class="panel-header"><div><h2>Журнал звонков</h2><p>Отчёты, расшифровки и архивные записи разговоров</p></div><span class="utility" id="journalCount">0 звонков</span></div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Дата и время</th><th>ID звонка</th><th>Оператор</th><th>Звонящий</th><th>Тема</th><th>Длит.</th><th>Эмоция клиента</th><th>Вопрос решён</th><th>Отчёт</th></tr></thead>
+              <thead><tr><th>Дата и время</th><th>ID звонка</th><th>Оператор</th><th title="Явно названный заявитель или владелец записи; не идентификация голоса">Заявитель</th><th>Тема</th><th>Длит.</th><th>Эмоциональный окрас</th><th>Вопрос решён</th><th>Отчёт</th></tr></thead>
               <tbody id="callJournal"><tr><td colspan="9"><div class="empty">Загрузка данных…</div></td></tr></tbody>
             </table>
           </div>
           <nav class="pagination" id="pagination" aria-label="Страницы журнала" hidden></nav>
         </article>
       </section>
+      </div>
     </main>
+
+    <dialog id="userDialog" aria-labelledby="userActionTitle">
+      <form id="userActionForm" class="dialog-shell">
+        <header class="dialog-header"><h2 id="userActionTitle">Пользователь</h2><button class="icon-button" id="closeUserDialog" type="button" aria-label="Закрыть окно пользователя">×</button></header>
+        <div class="dialog-content"><div id="userActionFields"></div><p class="field-error" id="userActionError" role="alert"></p></div>
+        <footer class="dialog-footer"><button class="button primary" id="userActionSubmit" type="submit">Подтвердить</button><button class="button ghost" id="cancelUserAction" type="button">Отмена</button></footer>
+      </form>
+    </dialog>
 
     <dialog id="reportDialog" aria-labelledby="reportTitle">
       <div class="dialog-shell">
-        <header class="dialog-header"><div><p class="eyebrow">Отчёт по звонку</p><h2 id="reportTitle">Детали разговора</h2></div><button class="icon-button" id="closeReport" type="button" aria-label="Закрыть">×</button></header>
+        <header class="dialog-header report-header">
+          <div class="report-heading"><p class="eyebrow">Отчёт по звонку</p><h2 id="reportTitle">Детали разговора</h2><p class="report-version-status" id="reportVersionStatus" role="status"></p></div>
+          <div class="report-version-control" id="reportVersionControl" role="group" aria-label="Версия отчёта" hidden><button id="reportCurrent" type="button" aria-pressed="true">Текущий</button><button id="reportLegacy" type="button" aria-pressed="false">Старый</button></div>
+          <button class="icon-button" id="closeReport" type="button" aria-label="Закрыть">×</button>
+        </header>
         <div class="dialog-content" id="reportContent"></div>
         <footer class="dialog-footer"><a class="button primary" id="downloadPdf" href="#" target="_blank" rel="noopener">Скачать PDF</a><button class="button ghost" id="closeReportBottom" type="button">Закрыть</button></footer>
       </div>
     </dialog>
 
+    <dialog id="criteriaDialog" aria-labelledby="criteriaTitle">
+      <div class="dialog-shell">
+        <header class="dialog-header"><div><p class="eyebrow">Справочник · правила от 5 ноября 2026</p><h2 id="criteriaTitle">Критерии оценки модели</h2></div><button class="icon-button" id="closeCriteria" type="button" aria-label="Закрыть справочник">×</button></header>
+        <div class="dialog-content criteria-content">
+          <p class="criteria-intro">Оценка помогает выбрать звонки для просмотра. Модель может ошибаться: основания и запись разговора доступны в отчёте.</p>
+          <section class="report-section"><h3>Эмоциональный окрас диалога</h3>
+            <dl class="criteria-values">
+              <dt><span class="pill positive">Позитивно</span></dt><dd>Выраженная доброжелательность, радость или тёплая благодарность сверх обычного «спасибо, до свидания».</dd>
+              <dt><span class="pill neutral">Нейтрально</span></dt><dd>Рабочее уважительное общение. Отказ, отсутствие талонов и недовольство без грубости или враждебности могут оставаться нейтральными.</dd>
+              <dt><span class="pill negative">Негативно</span></dt><dd>Мат, оскорбления, угрозы, грубость либо явно агрессивное, враждебное или конфликтное общение, подтверждённое содержанием.</dd>
+              <dt><span class="pill unknown">Не определено</span></dt><dd>Недостаточно содержательного диалога: тишина, автоответчик, ранний обрыв или техническая проблема с начала звонка.</dd>
+            </dl><p>Это оценка общения, а не удовлетворённости услугой. Нерешённый вопрос не означает негатив; вежливое прощание само по себе не означает позитив.</p>
+          </section>
+          <section class="report-section"><h3>Акустические метки голоса</h3><p>Клиент и оператор показаны отдельно: нейтральная речь, позитив, гнев, грусть или другая категория. Метки получены из звучания голоса. Гнев и грусть сами по себе не делают диалог негативным.</p><p>«Нет акустических данных» означает отсутствие доступных данных или надёжной роли, а не спокойствие.</p></section>
+          <section class="report-section"><h3>Вопрос решён</h3>
+            <dl class="criteria-values">
+              <dt>Да</dt><dd>Цель обращения достигнута: есть явное подтверждение, исчерпывающая консультация или согласующиеся контекстные признаки завершения. Формальная фраза оператора не обязательна.</dd>
+              <dt>Частично</dt><dd>Оказана реальная, но неполная помощь. Если заявитель обращается с несколькими вопросами или запросами и получает ответ или консультацию хотя бы по одному из них, при этом не все цели обращения достигнуты, ставится «Частично» (partial), а не «Нет» (no). Например, записаться не удалось из-за отсутствия талонов, но оператор ответил на вопрос про живую очередь, перечень документов или возможность оформления услуги в конкретном отделении.</dd>
+              <dt>Нет</dt><dd>Цель не достигнута, например нет талонов или мешает ограничение системы. Благодарность в конце этого не меняет.</dd>
+              <dt>Не определено</dt><dd>Исход нельзя установить по доступному диалогу.</dd>
+            </dl><p>Одного «спасибо» или проверки персональных данных недостаточно для «Да». Контекстный вывод должен быть обозначен как вывод. Перекрытие голосов не восстанавливает неразборчивые слова.</p>
+          </section>
+          <section class="report-section"><h3>Проверка отчёта</h3><p>Если уверенность модели в результате или эмоциональном окрасе ниже 60%, в отчёте появляется тег «Требует проверки». Ровно 60% не получает этот тег.</p></section>
+          <section class="report-section"><h3>Заявитель / владелец записи</h3><p>Имя — явно названный заявитель или владелец записи по теме обращения, в том числе если звонит представитель. Это не подтверждённая личность владельца голоса. Если данных нет, имя не определяется.</p><p>Роли клиента и оператора определяются по смыслу всего разговора. Номер голоса и отдельная неоднозначная фраза не определяют роль. При недостатке данных роль остаётся неизвестной.</p></section>
+          <section class="report-section"><h3>Исторические отчёты</h3><p>Прежняя удовлетворённость не преобразуется в новый эмоциональный окрас. После миграции такой окрас не определён и требует проверки; прежнее описание помечается как историческое. Новый результат появляется после повторного анализа звонка.</p></section>
+        </div>
+        <footer class="dialog-footer"><button class="button ghost" id="closeCriteriaBottom" type="button">Закрыть справочник</button></footer>
+      </div>
+    </dialog>
+
     <div class="toast" id="toast" role="status" hidden></div>
-    <script src="/assets/app.js" type="module"></script>
+    <noscript>Для входа в систему включите JavaScript в браузере.</noscript>
+    <script src="/assets/app.js?v=report-versions-20261106-1" type="module"></script>
   </body>
 </html>

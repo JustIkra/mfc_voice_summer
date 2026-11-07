@@ -2,9 +2,26 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
-SCHEMA_VERSION = 1
+from call_analytics.infra.adapters.sqlite.migration_v2 import upgrade_schema_2
+
+SCHEMA_VERSION = 2
+_REPORT_HISTORY = """CREATE TABLE IF NOT EXISTS report_history (
+    call_id TEXT PRIMARY KEY REFERENCES calls(call_id) ON DELETE CASCADE,
+    schema_version INTEGER NOT NULL,
+    generated_at TEXT NOT NULL,
+    payload_codec TEXT NOT NULL,
+    payload_compressed BLOB NOT NULL,
+    pdf_bytes BLOB
+)"""
+
+_CALL_PRIORITY_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_calls_status_started_at "
+    "ON calls(status, started_at DESC, call_id DESC)"
+)
 
 _MIGRATION_1 = """
 CREATE TABLE calls (
@@ -89,6 +106,8 @@ class SqliteDatabase:
 
     def migrate(self) -> None:
         with self.connect() as connection:
+            connection.execute("PRAGMA busy_timeout = 30000")
+            connection.execute("BEGIN IMMEDIATE")
             version = int(connection.execute("PRAGMA user_version").fetchone()[0])
             if version > SCHEMA_VERSION:
                 raise RuntimeError(
@@ -96,18 +115,32 @@ class SqliteDatabase:
                     f"{SCHEMA_VERSION}"
                 )
             if version == SCHEMA_VERSION:
+                connection.execute(_REPORT_HISTORY)
+                connection.execute(_CALL_PRIORITY_INDEX)
                 return
             if version > 0:
-                self._backup(connection)
-            connection.executescript(_MIGRATION_1)
-            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                with sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True) as source:
+                    self._backup(source)
+            else:
+                for statement in _MIGRATION_1.split(";"):
+                    if statement.strip():
+                        connection.execute(statement)
+            connection.execute(_REPORT_HISTORY)
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(reports)")}
+            pdf_column = "pdf_bytes" if "pdf_bytes" in columns else "NULL"
+            connection.execute(f"""INSERT OR IGNORE INTO report_history
+                SELECT call_id, schema_version, generated_at, payload_codec,
+                       payload_compressed, {pdf_column} FROM reports""")
+            upgrade_schema_2(connection)
+            connection.execute(_CALL_PRIORITY_INDEX)
 
     def _backup(self, source: sqlite3.Connection) -> None:
         backup_dir = self.path.parent / "backups"
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        destination = backup_dir / "call-analytics.before-migration.sqlite3"
+        backup_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        stamp = datetime.now(ZoneInfo("Europe/Moscow")).strftime("%Y%m%dT%H%M%S%f")
+        destination = backup_dir / f"call-analytics.before-migration-{stamp}.sqlite3"
         temporary = destination.with_suffix(".tmp")
-        temporary.unlink(missing_ok=True)
+        temporary.touch(mode=0o600, exist_ok=False)
         with sqlite3.connect(temporary) as target:
             source.backup(target)
         os.replace(temporary, destination)

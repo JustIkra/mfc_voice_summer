@@ -8,7 +8,13 @@ from typing import Any, cast
 
 from call_analytics.report_view import report_summary_rows, transcript_rows
 from call_analytics.service.ports import ReportRenderer, ReportRendererError
-from domain import CallReport, DiarizedTranscript, EmotionAnalysis, Transcript
+from domain import (
+    CallReport,
+    DiarizedTranscript,
+    EmotionAnalysis,
+    Transcript,
+    upgrade_report_payload,
+)
 
 
 class ReportLabReportRenderer(ReportRenderer):
@@ -108,7 +114,7 @@ class ReportLabReportRenderer(ReportRenderer):
                 ),
             ),
             ("Доказательства решения вопроса", "\n".join(report.question_resolved.evidence)),
-            ("Доказательства удовлетворённости", "\n".join(report.client_satisfaction.evidence)),
+            ("Основания эмоционального окраса", "\n".join(report.emotional_assessment.evidence)),
         ]
         for name, value in sections:
             story.extend(
@@ -146,12 +152,13 @@ class ReportLabReportRenderer(ReportRenderer):
                 "reportlab is required for PDF report rendering"
             ) from error
 
+        payload = upgrade_report_payload(payload)
         call = _mapping(payload.get("call"))
         caller = _mapping(payload.get("caller"))
         operator = _mapping(payload.get("operator"))
         analysis = _mapping(payload.get("analysis"))
         resolution = _mapping(analysis.get("question_resolved"))
-        client_satisfaction = _mapping(analysis.get("client_satisfaction"))
+        emotional = _mapping(analysis.get("emotional_assessment"))
         transcript = _mapping(payload.get("transcript"))
         buffer = BytesIO()
         font = self._register_font(pdfmetrics, TTFont)
@@ -200,11 +207,13 @@ class ReportLabReportRenderer(ReportRenderer):
             ),
             ("Звонящий", f"{caller.get('name') or 'Имя не определено'} / {caller.get('id', '')}"),
             (
-                "Эмоция клиента",
-                _client_emotion(client_satisfaction.get("value", analysis.get("satisfaction"))),
+                "Эмоциональный окрас диалога",
+                _emotional_tone(emotional.get("value", analysis.get("satisfaction"))),
             ),
             ("Вопрос решён", _resolution(resolution.get("value"))),
         ]
+        if bool(analysis.get("needs_review")):
+            metadata.append(("Требует проверки", "да"))
         table = Table(
             [
                 [
@@ -280,6 +289,7 @@ def _strings(value: object) -> list[str]:
 
 def _payload_sections(analysis: Mapping[str, object]) -> list[tuple[str, object]]:
     emotional = _mapping(analysis.get("emotional_assessment"))
+    resolution = _mapping(analysis.get("question_resolved"))
     return [
         ("Краткое содержание", analysis.get("summary", "")),
         (
@@ -290,6 +300,8 @@ def _payload_sections(analysis: Mapping[str, object]) -> list[tuple[str, object]
                 emotional.get("operator_emotions", ()),
             ),
         ),
+        ("Основания решения вопроса", "\n".join(_strings(resolution.get("evidence")))),
+        ("Основания эмоционального окраса", "\n".join(_strings(emotional.get("evidence")))),
     ]
 
 
@@ -305,26 +317,22 @@ def _emotional_text(overall: object, client: object, operator: object) -> str:
 
 def _emotion_values(value: object) -> str:
     labels = {
-        "neutral": "спокойствие",
-        "happy": "позитив",
+        "neutral": "нейтральная речь",
         "positive": "позитив",
         "other": "другая категория",
         "angry": "раздражение",
         "sad": "грусть",
-        "fearful": "тревога",
-        "disgusted": "недовольство",
-        "surprised": "удивление",
     }
     values = [labels.get(item.strip().lower(), item) for item in _strings(value)]
     return ", ".join(dict.fromkeys(values)) or "не определён"
 
 
-def _client_emotion(value: object) -> str:
+def _emotional_tone(value: object) -> str:
     return {
-        "satisfied": "позитивная",
-        "neutral": "нейтральная",
-        "dissatisfied": "негативная",
-    }.get(str(value).strip().lower(), "не определена")
+        "positive": "позитивный",
+        "neutral": "нейтральный",
+        "negative": "негативный",
+    }.get(str(value).strip().lower(), "не определено")
 
 
 def _resolution(value: object) -> str:

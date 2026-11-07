@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import timedelta
+from math import isfinite
 
 from domain.diarization import DiarizedSegment, DiarizedTranscript
 from domain.emotion import EmotionAnalysis
 from domain.recording import CallerNameSource, CallRecording
-from domain.report import CallReport
+from domain.report import CallReport, EmotionalAssessment
 from domain.transcript import TimeSpan, Transcript
 
 
@@ -44,7 +47,7 @@ def build_report_payload(document: FinalReportDocument) -> dict[str, object]:
         for segment in document.transcript.segments
     ]
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "call": {
             "id": recording.id.value,
             "acct_id": source.acct_id if source else None,
@@ -72,21 +75,19 @@ def build_report_payload(document: FinalReportDocument) -> dict[str, object]:
             else None
         ),
         "analysis": {
-            "satisfaction": report.satisfaction.name.lower(),
+            "satisfaction": report.satisfaction.value,
+            "overall_confidence": report.overall_confidence,
+            "needs_review": report.needs_review,
             "question_resolved": {
                 "value": report.question_resolved.value,
                 "confidence": report.question_resolved.confidence,
                 "evidence": list(report.question_resolved.evidence),
             },
-            "client_satisfaction": {
-                "value": report.client_satisfaction.value,
-                "score_1_5": report.client_satisfaction.score_1_5,
-                "confidence": report.client_satisfaction.confidence,
-                "evidence": list(report.client_satisfaction.evidence),
-            },
             "summary": report.summary,
             "key_points": list(report.key_points),
             "emotional_assessment": {
+                "value": report.emotional_assessment.value,
+                "confidence": report.emotional_assessment.confidence,
                 "overall": report.emotional_assessment.overall,
                 "client_emotions": list(report.emotional_assessment.client_emotions),
                 "operator_emotions": list(report.emotional_assessment.operator_emotions),
@@ -131,4 +132,67 @@ def _overlap(first: TimeSpan, second: TimeSpan) -> timedelta:
     return max(timedelta(), min(first.end, second.end) - max(first.start, second.start))
 
 
-__all__ = ["FinalReportDocument", "build_report_payload"]
+def historical_emotional_assessment(overall: str) -> EmotionalAssessment:
+    return EmotionalAssessment(
+        overall=(
+            f"Историческая оценка (не пересчитана): {overall}"
+            if overall
+            else "Эмоциональный окрас по новым критериям не определён."
+        ),
+        evidence=(
+            "Исторический отчёт: категория и уверенность эмоционального окраса по новым "
+            "критериям не вычислялись; требуется повторный анализ.",
+        ),
+    )
+
+
+def _mapping(value: object) -> dict[str, object]:
+    return {str(k): v for k, v in value.items()} if isinstance(value, Mapping) else {}
+
+
+def _confidence(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return 0.0
+    return float(value) if isfinite(value) and 0 <= value <= 1 else 0.0
+
+
+def upgrade_report_payload(payload: Mapping[str, object]) -> dict[str, object]:
+    result = deepcopy(dict(payload))
+    if int(str(result.get("schema_version", 1))) >= 2:
+        return result
+    analysis = _mapping(result.get("analysis"))
+    old_emotional = _mapping(analysis.get("emotional_assessment"))
+    emotional = historical_emotional_assessment(str(old_emotional.get("overall", "")))
+    question = _mapping(analysis.get("question_resolved"))
+    if question.get("value") not in {"yes", "no", "partial", "unknown"}:
+        question["value"] = "unknown"
+    question["confidence"] = _confidence(question.get("confidence"))
+    question.setdefault("evidence", [])
+    analysis.pop("client_satisfaction", None)
+    analysis.update(
+        {
+            "satisfaction": "unknown",
+            "overall_confidence": 0.0,
+            "needs_review": True,
+            "question_resolved": question,
+            "emotional_assessment": {
+                "value": emotional.value,
+                "confidence": emotional.confidence,
+                "overall": emotional.overall,
+                "client_emotions": [],
+                "operator_emotions": [],
+                "evidence": list(emotional.evidence),
+            },
+        }
+    )
+    result["analysis"] = analysis
+    result["schema_version"] = 2
+    return result
+
+
+__all__ = [
+    "FinalReportDocument",
+    "build_report_payload",
+    "historical_emotional_assessment",
+    "upgrade_report_payload",
+]

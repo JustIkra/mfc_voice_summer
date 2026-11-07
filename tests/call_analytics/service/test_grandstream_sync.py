@@ -176,9 +176,9 @@ class TrackingQueue(InMemoryProcessingQueue):
         super().__init__()
         self._events = events
 
-    async def publish(self, recording_id: RecordingId) -> None:
+    async def publish(self, recording_id: RecordingId, *, started_at=None) -> None:
         self._events.append("publish")
-        await super().publish(recording_id)
+        await super().publish(recording_id, started_at=started_at)
 
 
 def _build_service(
@@ -212,6 +212,38 @@ async def test_sync_archives_before_register_and_publish() -> None:
 
     assert result.queued == 1
     assert events.index("archive") < events.index("register") < events.index("publish")
+
+
+async def test_sync_job_keeps_call_start_independent_of_registration_time() -> None:
+    gateway = FakeTelephonyGateway([_call()], {"2026-08/call.wav": b"RIFFdemo"})
+    service, _, jobs, queue, _ = _build_service(gateway)
+
+    await service.run_once(NOW)
+
+    message = await queue.get()
+    assert message is not None and message.started_at == NOW - timedelta(hours=1)
+    job = await jobs.get(RID.value)
+    assert job is not None
+    assert job.created_at == NOW
+    assert job.call_started_at == NOW - timedelta(hours=1)
+
+
+@pytest.mark.parametrize("limit", [None, 1])
+async def test_sync_sorts_gateway_calls_before_ingestion_and_limit(limit) -> None:
+    calls = [
+        replace(_call(), id=RecordingId("older"), started_at=NOW - timedelta(days=10)),
+        replace(_call(), id=RecordingId("new-a"), started_at=NOW - timedelta(hours=1)),
+        replace(_call(), id=RecordingId("new-b"), started_at=NOW - timedelta(hours=1)),
+    ]
+    gateway = FakeTelephonyGateway(calls, {"2026-08/call.wav": b"RIFFdemo"})
+    service, _, _, queue, _ = _build_service(gateway)
+
+    result = await service.run_once(NOW, limit=limit)
+
+    expected = ["new-b"] if limit else ["new-b", "new-a", "older"]
+    assert [item.value for item in queue.published] == expected
+    assert result.queued == len(expected)
+    assert gateway.download_count == len(expected)
 
 
 async def test_archive_failure_registers_failed_recording_and_does_not_publish() -> None:
@@ -250,6 +282,8 @@ async def test_later_sync_retries_archive_failure_before_queueing() -> None:
     assert restarted is not None
     assert restarted.status is JobStatus.PENDING
     assert RID in archive.stored
+    message = await queue.get()
+    assert message is not None and message.started_at == NOW - timedelta(hours=1)
 
 
 async def test_retry_clears_workspace_when_archive_still_fails() -> None:

@@ -119,12 +119,14 @@ async def test_worker_processes_queue_message_and_acknowledges_done_job() -> Non
     worker = ProcessingWorker(queue=queue, pipeline=pipeline, jobs=jobs)
     recording = CallRecording(
         id=RID,
-        started_at=NOW,
+        started_at=NOW - timedelta(days=31),
         duration=timedelta(minutes=1),
         channel_layout=ChannelLayout.STEREO,
     )
 
-    await pipeline.enqueue(recording)
+    enqueued = await pipeline.enqueue(recording)
+    assert enqueued.created_at == NOW
+    assert enqueued.call_started_at == NOW - timedelta(days=31)
     await queue.publish(RID)
     processed = await worker.run_once()
 

@@ -11,7 +11,6 @@ def test_domain_public_surface() -> None:
         "CallRecording",
         "CallReport",
         "ChannelLayout",
-        "ClientSatisfaction",
         "DialogueQuality",
         "DialogueUtterance",
         "DiarizedSegment",
@@ -40,6 +39,8 @@ def test_domain_public_surface() -> None:
         "TranscriptSegment",
         "TranscriptWord",
         "build_report_payload",
+        "historical_emotional_assessment",
+        "upgrade_report_payload",
     }
     assert expected == set(domain.__all__)
 

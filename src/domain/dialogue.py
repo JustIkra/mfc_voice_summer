@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 from domain.emotion import EmotionLabel
 from domain.recording import RecordingId
-from domain.transcript import TimeSpan
+from domain.transcript import TimeSpan, TranscriptSegment
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +42,8 @@ class SynchronizedDialogue:
     recording_id: RecordingId
     utterances: tuple[DialogueUtterance, ...]
     quality: DialogueQuality
+    asr_segments: tuple[TranscriptSegment, ...] = field(default_factory=tuple)
+    overlap_spans: tuple[TimeSpan, ...] = field(default_factory=tuple)
 
 
 __all__ = [

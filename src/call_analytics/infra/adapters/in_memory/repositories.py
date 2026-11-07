@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, Mapping, Sequence
+from copy import deepcopy
 from datetime import datetime
 
 from call_analytics.service.ports import (
@@ -63,14 +64,22 @@ class InMemoryJobRepository(JobRepository):
         self._jobs.pop(job_id, None)
 
     async def list_by_status(self, status: JobStatus) -> Sequence[CallProcessingJob]:
-        return [job for job in self._jobs.values() if job.status is status]
+        return sorted(
+            (job for job in self._jobs.values() if job.status is status),
+            key=lambda job: (job.call_started_at or job.created_at, job.recording_id.value),
+            reverse=True,
+        )
 
     async def list_stale_running(self, older_than: datetime) -> Sequence[CallProcessingJob]:
-        return [
-            job
-            for job in self._jobs.values()
-            if job.status is JobStatus.RUNNING and job.created_at < older_than
-        ]
+        return sorted(
+            (
+                job
+                for job in self._jobs.values()
+                if job.status is JobStatus.RUNNING and job.created_at < older_than
+            ),
+            key=lambda job: (job.call_started_at or job.created_at, job.recording_id.value),
+            reverse=True,
+        )
 
 
 class InMemoryCallRepository(CallRepository):
@@ -127,13 +136,17 @@ class InMemoryCallRepository(CallRepository):
         self._error_kinds[recording_id.value] = "EMPTY_RECORDING"
 
     async def list_retryable(self, max_attempts: int) -> Sequence[CallRecording]:
-        return [
-            recording
-            for key, recording in self._recordings.items()
-            if self._statuses.get(key) is JobStatus.FAILED
-            and self._attempt_counts.get(key, 0) < max_attempts
-            and self._error_kinds.get(key) in _RETRYABLE_ERROR_KINDS
-        ]
+        return sorted(
+            (
+                recording
+                for key, recording in self._recordings.items()
+                if self._statuses.get(key) is JobStatus.FAILED
+                and self._attempt_counts.get(key, 0) < max_attempts
+                and self._error_kinds.get(key) in _RETRYABLE_ERROR_KINDS
+            ),
+            key=lambda recording: (recording.started_at, recording.id.value),
+            reverse=True,
+        )
 
     async def list_done_recordings(self) -> Sequence[CallRecording]:
         return sorted(
@@ -150,17 +163,24 @@ class InMemoryCallRepository(CallRepository):
 class InMemoryFinalReportRepository(FinalReportRepository):
     def __init__(self, jobs: JobRepository | None = None) -> None:
         self._payloads: dict[str, dict[str, object]] = {}
+        self._legacy_payloads: dict[str, dict[str, object]] = {}
         self._jobs = jobs
 
     async def finalize(self, job: CallProcessingJob, document: FinalReportDocument) -> None:
         if job.recording_id != document.recording.id:
             raise ValueError("job and final report have different recording ids")
-        self._payloads[job.recording_id.value] = build_report_payload(document)
+        key = job.recording_id.value
+        if key in self._payloads:
+            self._legacy_payloads.setdefault(key, deepcopy(self._payloads[key]))
+        self._payloads[key] = build_report_payload(document)
         if self._jobs is not None:
             await self._jobs.save(job)
 
     async def load_payload(self, recording_id: RecordingId) -> dict[str, object] | None:
-        return self._payloads.get(recording_id.value)
+        return deepcopy(self._payloads.get(recording_id.value))
+
+    async def load_legacy_payload(self, recording_id: RecordingId) -> dict[str, object] | None:
+        return deepcopy(self._legacy_payloads.get(recording_id.value))
 
 
 class InMemoryDashboardRepository(DashboardRepository):
@@ -176,7 +196,7 @@ class InMemoryDashboardRepository(DashboardRepository):
             resolved_calls=0,
             average_duration_seconds=0.0,
             attention_calls=0,
-            satisfaction={"satisfied": 0, "neutral": 0, "dissatisfied": 0},
+            satisfaction={"positive": 0, "neutral": 0, "negative": 0, "unknown": 0},
         )
         self._operators = list(operators)
         self._calls = list(calls)

@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from domain import CallReport, Satisfaction
-from main import run_demo
+from main import _format_report, run_demo
 
 pytestmark = pytest.mark.asyncio
 MSK = timezone(timedelta(hours=3))
@@ -15,3 +15,6 @@ async def test_run_demo_produces_report() -> None:
     assert report.recording_id.value == "demo-1"
     assert report.satisfaction is Satisfaction.NEUTRAL
     assert report.summary
+    output = _format_report(report)
+    assert "Эмоциональный окрас:" in output
+    assert "Удовлетворённость" not in output

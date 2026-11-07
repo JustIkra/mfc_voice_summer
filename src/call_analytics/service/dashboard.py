@@ -29,6 +29,7 @@ class DashboardFilter:
     satisfaction: str | None = None
     question_resolved: str | None = None
     query: str = ""
+    needs_review: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +50,7 @@ class DashboardSummary:
     resolution: Mapping[str, int] = field(
         default_factory=lambda: {"yes": 0, "partial": 0, "no": 0, "unknown": 0}
     )
+    needs_review_calls: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,9 +59,10 @@ class OperatorSummary:
     extension: str
     name: str
     total_calls: int
-    satisfied_percent: int
+    positive_percent: int
     resolved_percent: int
     attention_calls: int
+    needs_review_calls: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +79,10 @@ class CallListItem:
     summary: str
     satisfaction: str
     question_resolved: str
+    emotional_confidence: float = 0.0
+    resolution_confidence: float = 0.0
+    overall_confidence: float = 0.0
+    needs_review: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,11 +133,34 @@ class DashboardService:
     async def calls(self, request: CallPageRequest) -> CallPage:
         return await self._dashboard.list_calls(request)
 
-    async def report(self, recording_id: RecordingId) -> dict[str, object] | None:
-        stored = await self._reports.load_payload(recording_id)
+    async def report(
+        self, recording_id: RecordingId, version: str = "current"
+    ) -> dict[str, object] | None:
+        if version not in {"current", "legacy"}:
+            raise ValueError("invalid report version")
+        current = await self._reports.load_payload(recording_id)
+        stored = (
+            await self._reports.load_legacy_payload(recording_id)
+            if version == "legacy"
+            else current
+        )
         if stored is None:
             return None
         payload = dict(stored)
+        legacy_date = await self._reports.load_legacy_generated_at(recording_id)
+        base = f"/api/calls/{quote(recording_id.value, safe='')}"
+        payload["report_versions"] = {
+            "has_legacy": legacy_date is not None,
+            "active_version": version,
+            "available_versions": ["current", "legacy"] if legacy_date is not None else ["current"],
+            "current_generated_at": current.get("generated_at") if current is not None else None,
+            "legacy_generated_at": legacy_date,
+            "current_report_url": f"{base}/report?version=current",
+            "legacy_report_url": f"{base}/report?version=legacy",
+            "current_pdf_url": f"{base}/report.pdf?version=current",
+            "legacy_pdf_url": f"{base}/report.pdf?version=legacy",
+        }
+        payload["download_pdf_url"] = f"{base}/report.pdf?version={version}"
         located = await self._archive.locate(recording_id)
         payload["audio"] = (
             {
@@ -142,6 +172,9 @@ class DashboardService:
             else {"available": False}
         )
         return payload
+
+    async def report_pdf(self, recording_id: RecordingId, version: str = "current") -> bytes | None:
+        return await self._reports.load_pdf(recording_id, version)
 
     async def audio_file(self, recording_id: RecordingId) -> ArchivedRecordingFile | None:
         if await self._reports.load_payload(recording_id) is None:

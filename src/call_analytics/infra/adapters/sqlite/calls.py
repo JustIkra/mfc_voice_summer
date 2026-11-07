@@ -111,6 +111,9 @@ class SqliteCallRepository(CallRepository, JobRepository):
     async def list_by_status(self, status: JobStatus) -> Sequence[CallProcessingJob]:
         return await asyncio.to_thread(self._list_by_status, status)
 
+    async def newest_pending(self) -> CallProcessingJob | None:
+        return await asyncio.to_thread(self._newest_pending)
+
     async def list_stale_running(self, older_than: datetime) -> Sequence[CallProcessingJob]:
         return await asyncio.to_thread(self._list_stale_running, older_than)
 
@@ -266,7 +269,7 @@ class SqliteCallRepository(CallRepository, JobRepository):
                   AND attempt_count < ?
                   AND channel_layout IS NOT NULL
                   AND last_error_kind IN ({placeholders})
-                ORDER BY started_at, call_id
+                ORDER BY started_at DESC, call_id DESC
                 """,
                 (JobStatus.FAILED.value, max_attempts, *_RETRYABLE_ERROR_KINDS),
             ).fetchall()
@@ -323,10 +326,19 @@ class SqliteCallRepository(CallRepository, JobRepository):
     def _list_by_status(self, status: JobStatus) -> list[CallProcessingJob]:
         with self._database.connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM calls WHERE status = ? ORDER BY created_at, call_id",
+                "SELECT * FROM calls WHERE status = ? ORDER BY started_at DESC, call_id DESC",
                 (status.value,),
             ).fetchall()
         return [_job_from_row(row) for row in rows]
+
+    def _newest_pending(self) -> CallProcessingJob | None:
+        with self._database.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM calls WHERE status = ? "
+                "ORDER BY started_at DESC, call_id DESC LIMIT 1",
+                (JobStatus.PENDING.value,),
+            ).fetchone()
+        return _job_from_row(row) if row is not None else None
 
     def _list_stale_running(self, older_than: datetime) -> list[CallProcessingJob]:
         with self._database.connect() as connection:
@@ -334,7 +346,7 @@ class SqliteCallRepository(CallRepository, JobRepository):
                 """
                 SELECT * FROM calls
                 WHERE status = ? AND updated_at < ?
-                ORDER BY updated_at, call_id
+                ORDER BY started_at DESC, call_id DESC
                 """,
                 (JobStatus.RUNNING.value, older_than.isoformat()),
             ).fetchall()
@@ -391,6 +403,7 @@ def _job_from_row(row: sqlite3.Row) -> CallProcessingJob:
         attempts={JobStage(str(stage)): int(count) for stage, count in attempts_payload.items()},
         last_error=last_error,
         created_at=datetime.fromisoformat(str(row["created_at"])),
+        call_started_at=datetime.fromisoformat(str(row["started_at"])),
     )
 
 

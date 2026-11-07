@@ -12,14 +12,19 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from call_analytics.bootstrap import MSK, build_application
+from auth.domain import AuthError
+from auth.gateway import AuthVerifier
+from auth.integration import authorize_request, install_access_control
+from auth.service import AuthService
+from call_analytics.bootstrap import MSK, ApplicationFactory, AppSettings
 from call_analytics.infra.adapters.reporting import ReportLabReportRenderer
+from call_analytics.report_view import render_legacy_report_pdf
 from call_analytics.service import DashboardService
 from call_analytics.service.dashboard import CallPageRequest, DashboardFilter
 from domain import RecordingId
 
 _STATIC_DIR = Path(__file__).parent / "web_static"
-_SATISFACTION = Literal["satisfied", "neutral", "dissatisfied"]
+_SATISFACTION = Literal["positive", "neutral", "negative", "unknown"]
 _RESOLUTION = Literal["yes", "partial", "no", "unknown"]
 _SORT = Literal["asc", "desc"]
 _HEARTBEAT_SECONDS = 15
@@ -35,13 +40,30 @@ class _State:
 def create_app(
     factory: Callable[[], DashboardService] | None = None,
     clock: Callable[[], datetime] | None = None,
+    *,
+    auth_service: AuthService | None = None,
+    auth_verifier: AuthVerifier | None = None,
+    require_auth: bool | None = None,
+    auth_cookie_secure: bool = True,
 ) -> FastAPI:
+    settings = AppSettings.from_env()
+    builder = ApplicationFactory(settings)
+    required = settings.auth_required if require_auth is None else require_auth
+    if required and auth_service is None and auth_verifier is None:
+        auth_verifier = builder.auth_verifier
     state = _State(
-        factory=factory or _build_dashboard,
+        factory=factory or (lambda: builder.web().dashboard),
         clock=clock or (lambda: datetime.now(MSK)),
     )
     renderer = ReportLabReportRenderer()
     app = FastAPI(title="MFC Call Quality Dashboard", version="1.0.0")
+    install_access_control(
+        app,
+        service=auth_service,
+        verifier=auth_verifier,
+        require_auth=required,
+        secure_cookies=auth_cookie_secure,
+    )
 
     def dashboard() -> DashboardService:
         if state.dashboard is None:
@@ -70,6 +92,7 @@ def create_app(
 
     @app.get("/api/dashboard/summary")
     async def dashboard_summary(
+        needs_review: bool | None = None,
         date_from: date | None = None,
         date_to: date | None = None,
         operator_extension: str | None = None,
@@ -85,11 +108,13 @@ def create_app(
             question_resolved,
             query,
             state.clock(),
+            needs_review=needs_review,
         )
         return dict(asdict(await dashboard().summary(filters)))
 
     @app.get("/api/operators")
     async def list_operators(
+        needs_review: bool | None = None,
         date_from: date | None = None,
         date_to: date | None = None,
         operator_extension: str | None = None,
@@ -105,6 +130,7 @@ def create_app(
             question_resolved,
             query,
             state.clock(),
+            needs_review=needs_review,
         )
         return [
             {
@@ -112,15 +138,17 @@ def create_app(
                 "operator_extension": item.extension,
                 "operator_name": item.name,
                 "total_calls": item.total_calls,
-                "satisfied_percent": item.satisfied_percent,
+                "positive_percent": item.positive_percent,
                 "resolved_percent": item.resolved_percent,
                 "attention_calls": item.attention_calls,
+                "needs_review_calls": item.needs_review_calls,
             }
             for item in await dashboard().operators(filters)
         ]
 
     @app.get("/api/calls")
     async def list_calls(
+        needs_review: bool | None = None,
         date_from: date | None = None,
         date_to: date | None = None,
         operator_extension: str | None = None,
@@ -139,6 +167,7 @@ def create_app(
             question_resolved,
             query,
             state.clock(),
+            needs_review=needs_review,
         )
         result = await dashboard().calls(
             CallPageRequest(filters=filters, page=page, page_size=page_size, sort=sort)
@@ -157,8 +186,10 @@ def create_app(
         }
 
     @app.get("/api/calls/{call_id}/report")
-    async def get_report(call_id: str) -> dict[str, object]:
-        payload = await dashboard().report(RecordingId(call_id))
+    async def get_report(call_id: str, version: str = "current") -> dict[str, object]:
+        if version not in {"current", "legacy"}:
+            raise HTTPException(status_code=400, detail="invalid report version")
+        payload = await dashboard().report(RecordingId(call_id), version)
         if payload is None:
             raise HTTPException(status_code=404, detail="report not found")
         return payload
@@ -175,11 +206,18 @@ def create_app(
         )
 
     @app.get("/api/calls/{call_id}/report.pdf")
-    async def get_report_pdf(call_id: str) -> Response:
-        payload = await dashboard().report(RecordingId(call_id))
+    async def get_report_pdf(call_id: str, version: str = "current") -> Response:
+        if version not in {"current", "legacy"}:
+            raise HTTPException(status_code=400, detail="invalid report version")
+        payload = await dashboard().report(RecordingId(call_id), version)
         if payload is None:
             raise HTTPException(status_code=404, detail="report not found")
-        content = await renderer.render_payload(payload)
+        content = await dashboard().report_pdf(RecordingId(call_id), version)
+        if content is None:
+            if version == "legacy":
+                content = render_legacy_report_pdf(payload)
+            else:
+                content = await renderer.render_payload(payload)
         return Response(
             content=content,
             media_type="application/pdf",
@@ -222,6 +260,10 @@ async def _dashboard_events(
     yield "retry: 2000\n\n"
     async with aclosing(dashboard.watch_revision()) as revisions:
         async for revision in revisions:
+            try:
+                await authorize_request(request)
+            except AuthError:
+                return
             if await request.is_disconnected():
                 return
             if revision != previous:
@@ -241,6 +283,7 @@ def _filters(
     question_resolved: str | None,
     query: str,
     now: datetime,
+    needs_review: bool | None = None,
 ) -> DashboardFilter:
     end_date = date_to or now.date()
     start_date = date_from or (end_date - timedelta(days=29))
@@ -253,11 +296,8 @@ def _filters(
         satisfaction=satisfaction,
         question_resolved=question_resolved,
         query=query.strip(),
+        needs_review=needs_review,
     )
-
-
-def _build_dashboard() -> DashboardService:
-    return build_application().dashboard
 
 
 app = create_app()

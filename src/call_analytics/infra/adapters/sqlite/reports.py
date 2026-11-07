@@ -15,7 +15,6 @@ from domain import (
     CallProcessingJob,
     FinalReportDocument,
     RecordingId,
-    Satisfaction,
     build_report_payload,
 )
 
@@ -29,6 +28,43 @@ class SqliteFinalReportRepository(FinalReportRepository):
 
     async def load_payload(self, recording_id: RecordingId) -> dict[str, object] | None:
         return await asyncio.to_thread(self._load_payload, recording_id)
+
+    async def load_legacy_payload(self, recording_id: RecordingId) -> dict[str, object] | None:
+        return await asyncio.to_thread(self._load_legacy_payload, recording_id)
+
+    def _load_legacy_payload(self, recording_id: RecordingId) -> dict[str, object] | None:
+        with self._database.connect() as connection:
+            row = connection.execute(
+                "SELECT payload_codec,payload_compressed FROM report_history WHERE call_id=?",
+                (recording_id.value,),
+            ).fetchone()
+        if row is None:
+            return None
+        if row["payload_codec"] != "zlib":
+            raise ValueError(f"unsupported report payload codec {row['payload_codec']}")
+        return decompress_payload(bytes(row["payload_compressed"]))
+
+    async def load_legacy_generated_at(self, recording_id: RecordingId) -> str | None:
+        return await asyncio.to_thread(self._load_legacy_generated_at, recording_id)
+
+    def _load_legacy_generated_at(self, recording_id: RecordingId) -> str | None:
+        with self._database.connect() as connection:
+            row = connection.execute(
+                "SELECT generated_at FROM report_history WHERE call_id=?", (recording_id.value,)
+            ).fetchone()
+        return str(row["generated_at"]) if row is not None else None
+
+    async def load_pdf(self, recording_id: RecordingId, version: str = "current") -> bytes | None:
+        if version != "legacy":
+            return None
+        return await asyncio.to_thread(self._load_legacy_pdf, recording_id)
+
+    def _load_legacy_pdf(self, recording_id: RecordingId) -> bytes | None:
+        with self._database.connect() as connection:
+            row = connection.execute(
+                "SELECT pdf_bytes FROM report_history WHERE call_id=?", (recording_id.value,)
+            ).fetchone()
+        return bytes(row["pdf_bytes"]) if row is not None and row["pdf_bytes"] is not None else None
 
     def _finalize(self, job: CallProcessingJob, document: FinalReportDocument) -> None:
         recording_id = document.recording.id
@@ -46,38 +82,48 @@ class SqliteFinalReportRepository(FinalReportRepository):
         caller_name = caller.get("name")
         caller_source = caller.get("name_source")
         caller_confidence = float(cast(float | int | str, caller.get("name_confidence", 0.0)))
-        attention_required = int(report.satisfaction is Satisfaction.DISSATISFIED)
         with self._database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                """INSERT OR IGNORE INTO report_history
+                   (call_id,schema_version,generated_at,payload_codec,payload_compressed)
+                   SELECT r.call_id,r.schema_version,r.generated_at,p.payload_codec,
+                          p.payload_compressed
+                   FROM reports r JOIN report_payloads p ON p.call_id=r.call_id
+                   WHERE r.call_id=?""",
+                (recording_id.value,),
+            )
             connection.execute(
                 """
                 INSERT INTO reports (
                     call_id, schema_version, satisfaction, question_resolved,
-                    client_satisfaction_score, summary, attention_required,
-                    generated_at, payload_codec, payload_compressed
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'zlib', ?)
+                    resolution_confidence, emotional_confidence, summary, generated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(call_id) DO UPDATE SET
                     schema_version = excluded.schema_version,
                     satisfaction = excluded.satisfaction,
                     question_resolved = excluded.question_resolved,
-                    client_satisfaction_score = excluded.client_satisfaction_score,
+                    resolution_confidence = excluded.resolution_confidence,
+                    emotional_confidence = excluded.emotional_confidence,
                     summary = excluded.summary,
-                    attention_required = excluded.attention_required,
-                    generated_at = excluded.generated_at,
-                    payload_codec = excluded.payload_codec,
-                    payload_compressed = excluded.payload_compressed
+                    generated_at = excluded.generated_at
                 """,
                 (
                     recording_id.value,
                     int(cast(int, payload["schema_version"])),
-                    report.satisfaction.name.lower(),
+                    report.satisfaction.value,
                     report.question_resolved.value,
-                    report.client_satisfaction.score_1_5,
+                    report.question_resolved.confidence,
+                    report.emotional_assessment.confidence,
                     report.summary,
-                    attention_required,
                     report.generated_at.isoformat(),
-                    compress_payload(payload),
                 ),
+            )
+            connection.execute(
+                """INSERT INTO report_payloads(call_id,payload_codec,payload_compressed)
+                   VALUES(?,'zlib',?) ON CONFLICT(call_id) DO UPDATE SET
+                   payload_codec=excluded.payload_codec,payload_compressed=excluded.payload_compressed""",
+                (recording_id.value, compress_payload(payload)),
             )
             cursor = connection.execute(
                 """
@@ -131,7 +177,7 @@ class SqliteFinalReportRepository(FinalReportRepository):
     def _load_payload(self, recording_id: RecordingId) -> dict[str, object] | None:
         with self._database.connect() as connection:
             row = connection.execute(
-                "SELECT payload_codec, payload_compressed FROM reports WHERE call_id = ?",
+                "SELECT payload_codec, payload_compressed FROM report_payloads WHERE call_id = ?",
                 (recording_id.value,),
             ).fetchone()
         if row is None:

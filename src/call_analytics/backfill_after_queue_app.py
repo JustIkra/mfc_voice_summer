@@ -5,19 +5,19 @@ import logging
 import os
 from collections.abc import Awaitable, Callable
 
-from call_analytics.bootstrap import Application, build_application
+from call_analytics.bootstrap import Application, BackfillApplication, build_backfill_application
 from call_analytics.service import AudioBackfillResult
 
 LOGGER = logging.getLogger(__name__)
 
 
 async def wait_and_backfill(
-    application: Application | None = None,
+    application: Application | BackfillApplication | None = None,
     limit: int = 10000,
     poll_seconds: float = 60,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> AudioBackfillResult:
-    app = application or build_application()
+    app = application or build_backfill_application()
     while True:
         processing = await app.dashboard.processing_counts()
         status = await app.dashboard.sync_status()
@@ -35,7 +35,7 @@ async def wait_and_backfill(
         await sleep(poll_seconds)
 
 
-async def run_service(application: Application | None = None) -> None:
+async def run_service(application: Application | BackfillApplication | None = None) -> None:
     limit = _positive_int("VOICE_BACKFILL_LIMIT", 10000)
     poll_seconds = _positive_float("VOICE_BACKFILL_POLL_SECONDS", 60)
     result = await wait_and_backfill(

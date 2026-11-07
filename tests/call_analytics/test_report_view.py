@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from call_analytics.report_view import (
+    format_confidence,
     report_summary_rows,
     report_to_public_json,
     transcript_rows,
@@ -10,13 +12,11 @@ from call_analytics.report_view import (
 )
 from domain import (
     CallReport,
-    ClientSatisfaction,
     DiarizedSegment,
     DiarizedTranscript,
     EmotionalAssessment,
     QuestionResolution,
     RecordingId,
-    Satisfaction,
     SpeakerRole,
     TimeSpan,
     Transcript,
@@ -26,6 +26,12 @@ from domain import (
 MSK = timezone(timedelta(hours=3))
 
 
+def test_confidence_rounding_cannot_hide_review_boundary() -> None:
+    assert format_confidence(0.5999) == "<60%"
+    assert format_confidence(0.6) == "60%"
+    assert format_confidence(0.625) == "63%"
+
+
 def test_report_summary_rows_localize_states_and_hide_score() -> None:
     report = _report()
 
@@ -33,20 +39,35 @@ def test_report_summary_rows_localize_states_and_hide_score() -> None:
 
     assert rows == [
         ("Решён ли вопрос", "частично"),
-        ("Уверенность", "80%"),
-        ("Удовлетворённость клиента", "нейтральная"),
+        ("Эмоциональный окрас диалога", "нейтральный"),
     ]
+
+
+def test_summary_only_adds_review_tag_below_exact_boundary() -> None:
+    for confidence in (0.5999, 0.60, 0.9):
+        report = replace(
+            _report(),
+            emotional_assessment=EmotionalAssessment(
+                value="neutral", overall="Рабочий диалог", confidence=confidence
+            ),
+        )
+        rows = report_summary_rows(report)
+        assert (("Требует проверки", "да") in rows) is (confidence < 0.60)
+        assert not any("уверенность" in label.lower() or "%" in value for label, value in rows)
+        assert ("Требует проверки", "нет") not in rows
 
 
 def test_public_report_json_uses_russian_states_and_percent_confidence() -> None:
     payload = report_to_public_json(_report())
 
-    assert payload["satisfaction"] == "нейтральная"
+    assert payload["satisfaction"] == "нейтральный"
     assert payload["question_resolved"]["value"] == "частично"
     assert payload["question_resolved"]["confidence"] == "80%"
-    assert payload["client_satisfaction"]["value"] == "нейтральная"
-    assert payload["client_satisfaction"]["confidence"] == "63%"
-    assert "score_1_5" not in payload["client_satisfaction"]
+    assert "client_satisfaction" not in payload
+    assert payload["emotional_assessment"]["value"] == "нейтральный"
+    assert payload["emotional_assessment"]["confidence"] == "63%"
+    assert payload["overall_confidence"] == "63%"
+    assert payload["needs_review"] is False
 
 
 def test_voice_source_rows_label_client_and_operator_sources() -> None:
@@ -123,7 +144,6 @@ def test_transcript_rows_mark_client_and_operator_inline() -> None:
 def _report() -> CallReport:
     return CallReport(
         recording_id=RecordingId("call-ru"),
-        satisfaction=Satisfaction.NEUTRAL,
         summary="Клиент получил ответ.",
         key_points=("оператор объяснил статус",),
         generated_at=datetime(2026, 6, 25, 7, 5, tzinfo=MSK),
@@ -132,13 +152,37 @@ def _report() -> CallReport:
             confidence=0.8,
             evidence=("часть вопроса осталась открытой",),
         ),
-        client_satisfaction=ClientSatisfaction(
+        emotional_assessment=EmotionalAssessment(
+            overall="Деловой диалог.",
             value="neutral",
-            score_1_5=3,
             confidence=0.625,
-            evidence=("тон клиента ровный",),
+            evidence=("Корректные реплики",),
         ),
-        emotional_assessment=EmotionalAssessment(overall="Спокойно."),
         client_speaker="SPEAKER_01",
         operator_speaker="SPEAKER_00",
     )
+
+
+def test_legacy_pdf_preserves_historical_score_and_evidence(monkeypatch) -> None:
+    from reportlab import rl_config
+
+    monkeypatch.setattr(rl_config, "pageCompression", 0)
+
+    from call_analytics.report_view import render_legacy_report_pdf
+
+    payload = {
+        "schema_version": 1,
+        "analysis": {
+            "satisfaction": "positive",
+            "client_satisfaction": {"score_1_5": 4, "evidence": ["Original evidence"]},
+            "summary": "Original summary",
+            "key_points": ["Original point"],
+        },
+    }
+    pdf = render_legacy_report_pdf(payload)
+    assert pdf.startswith(b"%PDF")
+    assert b"Original evidence" in pdf
+    assert b"Original summary" in pdf
+    assert b"Original point" in pdf
+    assert b": 4)" in pdf
+    assert payload["schema_version"] == 1

@@ -38,7 +38,11 @@ class LocalJobRepository(JobRepository):
             self._from_json(json.loads(path.read_text(encoding="utf-8")))
             for path in sorted(self._directory.glob("*.json"))
         ]
-        return [job for job in jobs if job.status is status]
+        return sorted(
+            (job for job in jobs if job.status is status),
+            key=lambda job: (job.call_started_at or job.created_at, job.recording_id.value),
+            reverse=True,
+        )
 
     async def list_stale_running(self, older_than: datetime) -> Sequence[CallProcessingJob]:
         if not self._directory.is_dir():
@@ -51,7 +55,11 @@ class LocalJobRepository(JobRepository):
             job = self._from_json(json.loads(path.read_text(encoding="utf-8")))
             if job.status is JobStatus.RUNNING:
                 jobs.append(job)
-        return jobs
+        return sorted(
+            jobs,
+            key=lambda job: (job.call_started_at or job.created_at, job.recording_id.value),
+            reverse=True,
+        )
 
     def _path(self, job_id: str) -> Path:
         return self._directory / f"{job_id}.json"
@@ -71,6 +79,7 @@ class LocalJobRepository(JobRepository):
             "attempts": {stage.value: count for stage, count in job.attempts.items()},
             "last_error": list(job.last_error) if job.last_error is not None else None,
             "created_at": job.created_at.isoformat(),
+            "call_started_at": job.call_started_at.isoformat() if job.call_started_at else None,
         }
 
     def _from_json(self, payload: dict[str, Any]) -> CallProcessingJob:
@@ -87,6 +96,11 @@ class LocalJobRepository(JobRepository):
             },
             last_error=tuple(payload["last_error"]) if payload.get("last_error") else None,
             created_at=datetime.fromisoformat(str(payload["created_at"])),
+            call_started_at=(
+                datetime.fromisoformat(str(payload["call_started_at"]))
+                if payload.get("call_started_at")
+                else None
+            ),
         )
 
 

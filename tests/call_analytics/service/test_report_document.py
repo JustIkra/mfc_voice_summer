@@ -18,7 +18,6 @@ from domain import (
     QuestionResolution,
     QueueIdentity,
     RecordingId,
-    Satisfaction,
     SourceRecordingIdentity,
     SpeakerRole,
     TimeSpan,
@@ -52,7 +51,6 @@ def _document(caller_name: str | None = "Анна") -> FinalReportDocument:
     )
     report = CallReport(
         recording_id=RID,
-        satisfaction=Satisfaction.SATISFIED,
         summary="Вопрос решён.",
         key_points=("Назван срок",),
         generated_at=NOW,
@@ -61,7 +59,9 @@ def _document(caller_name: str | None = "Анна") -> FinalReportDocument:
         client_speaker="SPEAKER_01",
         operator_speaker="SPEAKER_00",
         question_resolved=QuestionResolution(value="yes", confidence=0.9),
-        emotional_assessment=EmotionalAssessment(overall="Спокойный разговор"),
+        emotional_assessment=EmotionalAssessment(
+            overall="Доброжелательный разговор", value="positive", confidence=0.9
+        ),
         risks=(),
         recommendations=("Сохранить стиль ответа",),
     )
@@ -94,7 +94,10 @@ def _document(caller_name: str | None = "Анна") -> FinalReportDocument:
 def test_report_payload_contains_operator_caller_and_transcript() -> None:
     payload = build_report_payload(_document())
 
-    assert payload["schema_version"] == 1
+    assert payload["schema_version"] == 2
+    assert "client_satisfaction" not in payload["analysis"]
+    assert payload["analysis"]["emotional_assessment"]["value"] == "positive"
+    assert payload["analysis"]["overall_confidence"] == 0.9
     assert payload["call"]["id"] == "cdr:group-001"
     assert payload["operator"] == {
         "id": 14,

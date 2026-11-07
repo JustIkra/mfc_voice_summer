@@ -2,7 +2,7 @@
 
 ## Production entry point
 
-Production serves the dashboard and API at `https://call-analytics.mfcl.mfclnr.ru/` on TCP 443. The existing Compose `proxy` terminates TLS and forwards directly to `http://web:8000` inside the Compose network. Production publishes neither TCP 80 nor TCP 8080.
+The external HTTPS origin is configured privately through `VOICE_AUTH_PUBLIC_ORIGIN` on TCP 443. `analytics.example.invalid` in this document is a placeholder, not a production address. The existing Compose `proxy` terminates TLS and forwards directly to `http://web:8000` inside the Compose network. Production publishes neither TCP 80 nor TCP 8080.
 
 Use Docker Compose 2.20 or newer. The canonical `compose.yaml` publishes only `443:443` and includes the complete offline model runtime. It uses plain Compose fields supported by 2.20.2; no `include` or `!override` tag is required. The legacy `docker-compose.voice.yml` is a separate local-development entry; production uses only the canonical file.
 
@@ -12,8 +12,8 @@ The deployment uses the existing project `.env`. Keep its mode at 0600. Update v
 
 The production project has a `.certs` directory entry that links to the existing certificate directory. The deployment creates the link with `ln -s ../certs .certs`; no private key is copied. The directory provides:
 
-- `call-analytics.mfcl.mfclnr.ru.crt`: server certificate and required intermediate chain.
-- `call-analytics.mfcl.mfclnr.ru.key`: matching private key, owned by rang with mode 0600.
+- `VOICE_TLS_CERT_FILE`: path to the server certificate and required intermediate chain.
+- `VOICE_TLS_KEY_FILE`: path to the matching private key, mode 0600.
 - `mfcRootCA.crt`: trusted internal CA.
 
 Compose mounts these files read-only into the existing nginx container. They stay outside Git and image build contexts. The nginx master reads the key before worker privilege reduction. TLS 1.2 and TLS 1.3 are enabled. No self-signed fallback is generated.
@@ -38,10 +38,10 @@ Apply an HTTPS configuration change to the existing proxy only:
 ```sh
 docker compose up -d --no-deps --no-build proxy
 curl --cacert .certs/mfcRootCA.crt --fail --silent --show-error \
-  https://call-analytics.mfcl.mfclnr.ru/health
+  https://analytics.example.invalid/health
 ```
 
-Inspect the effective proxy port list and actual container bindings. The sole production web publication must be 443. Verify host listeners directly; a remote timeout does not establish that 8080 is closed. Verify dashboard/API responses, PDF download, audio Range 206 and WebSocket upgrade forwarding after a proxy change. Keep audio muted during checks.
+Inspect the effective proxy port list and actual container bindings. The sole production web publication must be 443. Verify host listeners directly; a remote timeout does not establish that 8080 is closed. Verify dashboard/API responses, PDF download, audio Range 206 and SSE streaming after a proxy change. Keep audio muted during checks.
 
 ## Rebuild application images
 
@@ -70,7 +70,10 @@ After candidate checks pass, write these three public values into the existing
 `.env`, then recreate only `web` and `worker` with `--no-deps --no-build --pull
 never`. Run `docker compose exec -T proxy nginx -t` and reload nginx to refresh its
 web upstream. Verify HTTPS, report JSON, PDF, audio Range and a newly completed
-pipeline job. Existing reports and database files are not rebuilt.
+pipeline job. Ordinary same-schema rebuilds do not repeat model inference. The
+emotional-assessment release changes the SQLite/report schema and needs the
+[coordinated migration and rollback plan](qwen-report-contract.md#verification-and-rollout-boundary);
+do not apply it as an ordinary independent web update.
 
 RabbitMQ uses the existing external volume and hostname supplied through
 `VOICE_RABBITMQ_DATA_VOLUME` and `VOICE_RABBITMQ_HOSTNAME`. Inspect the running
@@ -91,6 +94,70 @@ docker compose -f docker-compose.voice.yml up -d --build
 ```
 
 This separate development configuration publishes HTTP on the local `VOICE_HTTP_PORT`. It is not a production compatibility mode.
+
+## Local frontend with production API
+
+No local models, analytics SQLite or Docker are needed for frontend-only work.
+The server uses a separate local auth.sqlite3 and serves workspace assets through
+a fixed-origin, loopback-only, read-only HTTPS data bridge:
+
+```sh
+uv sync --locked --extra dev
+uv run --env-file /absolute/private/dev.env python -m call_analytics.dev_web --port 3000 \
+  --ca-file "$HOME/git_projects/mfc_voice_summer/docker/certs/mfcRootCA.crt"
+```
+
+Open `http://127.0.0.1:3000/`. Edit `src/call_analytics/web_static/` and refresh;
+there is no static build step. The CA path is also configurable through
+`VOICE_DEV_CA_FILE`; the default is `docker/certs/mfcRootCA.crt`. Ignored certificate
+files are not automatically present in a new worktree. Do not copy credentials
+or private keys. Missing CA files fail startup; verification cannot be disabled.
+
+Local `/api/auth/*` routes use the same auth service as production, but only the
+local auth DB. Supply the already provisioned bootstrap hash/initial password in
+the private mode0600 env file; never pass it on the command line or print it.
+Sessions/CSRF/account lifecycle are documented in [auth.md](auth.md). The local UI
+now includes login, required password change and account management, and waits
+for a full session before requesting analytics. Production rollout remains separate.
+
+Set `VOICE_DEV_UPSTREAM_ORIGIN` in the private development env file to the intended
+HTTPS origin before starting the process. Only authorized GET/HEAD dashboard,
+operator, call/report/PDF/audio, sync-status and health routes forward there. Queries, Range,
+cache headers and raw streamed bytes are retained. SSE yields immediately and
+closes its upstream when disconnected. Browser cookies/authorization, upstream
+Set-Cookie, redirects and hop-by-hop headers do not cross this bridge. Environment
+HTTP/SOCKS proxies are ignored; no production CORS change is needed. Nonlocal
+clients/hosts, cross-origin access, arbitrary proxy targets and production data
+mutations are rejected. Local auth mutations require session/CSRF checks and
+never reach the production backend. Disabled data mutations return an explicit405. This tool uses the existing development-only `httpx2` dependency.
+
+The proxy is deliberately transparent: production still has the old report/API
+contract, while schema 2 exists only in this checkout. It does not relabel legacy
+satisfaction as new emotional tone, rewrite reports or generate replacement PDFs.
+New category/review filters require the coordinated backend deployment; against
+old production they can fail validation. Follow the [UI contract and criteria](model-assessment-criteria.md)
+before changing consumers. Do not deploy UI/backend independently on the assumption
+that the bridge has migrated production.
+
+## Authentication service rollout boundary
+
+The source now adds `auth-api` on internal8104, its own auth.sqlite3 and targeted
+application factories. Production nginx splits `/api/auth/` from analytics and
+hides the internal verify route. Web depends on healthy auth, not GPU or RabbitMQ
+readiness. Existing model/queue service identities and volumes are unchanged.
+
+Use an auth-only `VOICE_AUTH_ENV_FILE` (default `.env.auth`) with mode0600. Do not
+put the real admin hash/password into the shared `.env`, which other existing
+containers receive. Production auth cookies are Secure and Origin uses the
+configured external HTTPS origin. The default image inherits VOICE_WEB_IMAGE;
+that must be a NEW candidate containing src/auth, not the old deployed web image.
+The runtime Dockerfile adds that package offline without new pip requirements.
+
+This is not an instruction to deploy the current dirty checkout. Coordinate UI,
+web/auth image pins, nginx routing and report-schema migration. Preserve the old
+images plus report DB snapshot and protect the new auth DB backup separately.
+No production auth/user/database deployment was performed by this implementation.
+For the API/session/CSRF/bootstrap contract see [auth.md](auth.md).
 
 ## Design-only web updates
 

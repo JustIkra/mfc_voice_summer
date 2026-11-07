@@ -96,6 +96,7 @@ class CallProcessingService(CallProcessingPipeline):
             job_id=recording.id.value,
             recording_id=recording.id,
             now=self._clock(),
+            call_started_at=recording.started_at,
         )
         await self._artifacts.save_recording(recording)
         await self._jobs.save(job)

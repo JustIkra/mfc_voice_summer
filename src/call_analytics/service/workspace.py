@@ -89,7 +89,7 @@ class PipelineWorkspace:
             job = await self._pipeline.resume(existing.id)
         else:
             job = existing
-        await self._queue.publish(recording_id)
+        await self._queue.publish(recording_id, started_at=recording.started_at)
         return job
 
     async def upload_recording(
@@ -119,14 +119,14 @@ class PipelineWorkspace:
             job = await self._pipeline.retry(job_id)
         except KeyError as error:
             raise JobNotFound(job_id) from error
-        await self._queue.publish(job.recording_id)
+        await self._queue.publish(job.recording_id, started_at=job.call_started_at)
         return job
 
     async def requeue_pending_job(self, job_id: str) -> CallProcessingJob:
         job = await self.get_job(job_id)
         if job.status is not JobStatus.PENDING:
             raise JobQueueConflict(job_id, job.status)
-        await self._queue.publish(job.recording_id)
+        await self._queue.publish(job.recording_id, started_at=job.call_started_at)
         return job
 
     async def cancel_pending_job(self, job_id: str) -> CallProcessingJob:

@@ -62,15 +62,11 @@ async def test_qwen_report_uses_schema_and_preserves_dialogue_and_generation_set
                             "confidence": 0.86,
                             "evidence": ["Клиент получил запись."]
                           },
-                          "client_satisfaction": {
-                            "value": "satisfied",
-                            "score_1_5": 5,
-                            "confidence": 0.8,
-                            "evidence": ["Клиент поблагодарил оператора."]
-                          },
                           "emotional_assessment": {
+                            "value": "positive",
+                            "confidence": 0.8,
                             "overall": "Спокойный диалог.",
-                            "client_emotions": ["happy"],
+                            "client_emotions": ["positive"],
                             "operator_emotions": ["neutral"],
                             "evidence": ["SER happy на клиентской реплике."]
                           },
@@ -84,7 +80,7 @@ async def test_qwen_report_uses_schema_and_preserves_dialogue_and_generation_set
 
     generator = QwenReportGenerator(
         base_url="http://qwen.local/v1",
-        model="qwen3.6-35b",
+        model="qwen3.8-27b",
         clock=lambda: NOW,
         assembler=DialogueAssembler(),
         post_json=fake_post_json,
@@ -160,7 +156,6 @@ async def test_qwen_report_uses_schema_and_preserves_dialogue_and_generation_set
         "operator_speaker",
         "caller_name",
         "question_resolved",
-        "client_satisfaction",
         "emotional_assessment",
         "summary",
     }
@@ -179,11 +174,12 @@ async def test_qwen_report_uses_schema_and_preserves_dialogue_and_generation_set
     ]
     assert resolution_schema["additionalProperties"] is False
     assert set(resolution_schema["required"]) == {"value", "confidence", "evidence"}
-    satisfaction_schema = schema["properties"]["client_satisfaction"]
-    assert satisfaction_schema["properties"]["value"]["enum"] == [
-        "satisfied",
+    assert "client_satisfaction" not in schema["properties"]
+    emotional_schema = schema["properties"]["emotional_assessment"]
+    assert emotional_schema["properties"]["value"]["enum"] == [
+        "positive",
         "neutral",
-        "dissatisfied",
+        "negative",
         "unknown",
     ]
     prompt = captured["payload"]["messages"][1]["content"]
@@ -199,17 +195,17 @@ async def test_qwen_report_uses_schema_and_preserves_dialogue_and_generation_set
     assert '"key_points"' not in prompt
     assert '"risks"' not in prompt
     assert '"recommendations"' not in prompt
-    assert captured["payload"]["max_tokens"] == 8192
+    assert captured["payload"]["max_tokens"] == 16384
     assert captured["payload"]["chat_template_kwargs"] == {"enable_thinking": False}
     assert captured["payload"].get("reasoning_effort") is None
     assert captured["timeout"] == 600
-    assert report.satisfaction is Satisfaction.SATISFIED
+    assert report.satisfaction is Satisfaction.POSITIVE
     assert report.client_speaker == "SPEAKER_01"
     assert report.operator_speaker == "SPEAKER_00"
     assert report.caller_name == "Анна"
     assert report.caller_name_confidence == 0.92
     assert report.question_resolved.value == "yes"
-    assert report.client_satisfaction.score_1_5 == 5
+    assert report.emotional_assessment.confidence == 0.8
     assert report.key_points == ()
     assert report.risks == ()
     assert report.recommendations == ()

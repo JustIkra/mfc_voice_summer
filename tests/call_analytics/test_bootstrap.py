@@ -31,7 +31,7 @@ def test_build_application_wires_sqlite_workspace_worker_and_sync(tmp_path: Path
         diarization_url="http://diarization:8100",
         emotion_url="http://emotion:8100",
         qwen_base_url="http://qwen:8000/v1",
-        qwen_model="qwen3.6-35b",
+        qwen_model="qwen3.8-27b",
         container_staging_dir="/data/staging",
         rabbitmq_url="amqp://guest:guest@rabbitmq/",
         grandstream_url="https://ucm.example/api",

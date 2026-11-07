@@ -51,9 +51,17 @@ class CallProcessingJob:
     attempts: Mapping[JobStage, int]
     last_error: tuple[str, str] | None
     created_at: datetime
+    call_started_at: datetime | None = None
 
     @classmethod
-    def create(cls, job_id: str, recording_id: RecordingId, now: datetime) -> CallProcessingJob:
+    def create(
+        cls,
+        job_id: str,
+        recording_id: RecordingId,
+        now: datetime,
+        *,
+        call_started_at: datetime | None = None,
+    ) -> CallProcessingJob:
         return cls(
             id=job_id,
             recording_id=recording_id,
@@ -62,6 +70,7 @@ class CallProcessingJob:
             attempts={},
             last_error=None,
             created_at=now,
+            call_started_at=call_started_at,
         )
 
     def next_stage(self) -> JobStage | None:

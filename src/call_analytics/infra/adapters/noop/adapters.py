@@ -13,10 +13,10 @@ from domain import (
     CallReport,
     DiarizedSegment,
     DiarizedTranscript,
+    EmotionalAssessment,
     EmotionAnalysis,
     EmotionLabel,
     RecordingId,
-    Satisfaction,
     SegmentEmotion,
     SpeakerRole,
     TimeSpan,
@@ -95,7 +95,9 @@ class NoopReportGenerator(ReportGenerator):
     ) -> CallReport:
         return CallReport(
             recording_id=diarized.recording_id,
-            satisfaction=Satisfaction.NEUTRAL,
+            emotional_assessment=EmotionalAssessment(
+                overall="Нейтральный фон (noop)", value="neutral", confidence=0.0
+            ),
             summary="noop summary",
             key_points=(),
             generated_at=self._generated_at,

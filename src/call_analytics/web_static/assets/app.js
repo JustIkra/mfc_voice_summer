@@ -1,5 +1,9 @@
+import { createAccessUI } from "./access.js?v=profile-20261106-1";
+import { createNavigation } from "./navigation.js?v=profile-20261106-1";
+import { createDatePicker } from "./calendar.js";
+
 const state = {
-  filters: { dateFrom: "", dateTo: "", operatorExtension: "", satisfaction: "", resolution: "", sort: "asc", query: "" },
+  filters: { dateFrom: "", dateTo: "", operatorExtension: "", satisfaction: "", resolution: "", needsReview: "", sort: "asc", query: "" },
   page: 1,
   pageSize: 50,
   summary: null,
@@ -10,10 +14,12 @@ const state = {
   controller: null,
 };
 
+const reportView = { active: "current", metadata: null, hasLegacy: false, embeddedLegacy: null, audio: null, loaded: false, loading: false, requestId: 0, controller: null };
+
 const labels = {
-  satisfied: "Позитивно",
+  positive: "Позитивно",
   neutral: "Нейтрально",
-  dissatisfied: "Негативно",
+  negative: "Негативно",
   yes: "Да",
   no: "Нет",
   partial: "Частично",
@@ -23,15 +29,11 @@ const labels = {
 };
 
 const emotionLabels = {
-  neutral: "Спокойствие",
-  happy: "Позитив",
+  neutral: "Нейтральная речь",
   positive: "Позитив",
   other: "Другая категория",
-  angry: "Раздражение",
+  angry: "Гнев",
   sad: "Грусть",
-  fearful: "Тревога",
-  disgusted: "Недовольство",
-  surprised: "Удивление",
 };
 
 const nodes = {
@@ -41,6 +43,7 @@ const nodes = {
   operator: document.querySelector("#operatorSelect"),
   satisfaction: document.querySelector("#satisfactionSelect"),
   resolution: document.querySelector("#resolutionSelect"),
+  review: document.querySelector("#reviewSelect"),
   sort: document.querySelector("#sortSelect"),
   search: document.querySelector("#callSearch"),
   journal: document.querySelector("#callJournal"),
@@ -53,12 +56,16 @@ const nodes = {
 };
 
 const customSelects = [...document.querySelectorAll("[data-custom-select]")].map(setupCustomSelect);
+let dashboardEnabled = false;
+let dashboardEpoch = 0;
 let eventSource = null;
 let liveConnected = false;
 let liveDirty = false;
 let liveTimer = null;
 
 initializeDates();
+const navigation = createNavigation({ document, window });
+const datePickers = [...document.querySelectorAll("[data-date-picker]")].map((control) => createDatePicker(control, { document, window }));
 
 nodes.form.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -69,9 +76,11 @@ nodes.form.addEventListener("submit", (event) => {
 
 document.querySelector("#resetFilters").addEventListener("click", () => {
   initializeDates();
+  datePickers.forEach((picker) => { picker.close(); picker.sync(); });
   setCustomSelectValue(nodes.operator, "");
   setCustomSelectValue(nodes.satisfaction, "");
   setCustomSelectValue(nodes.resolution, "");
+  setCustomSelectValue(nodes.review, "");
   setCustomSelectValue(nodes.sort, "asc");
   nodes.search.value = "";
   readFilters();
@@ -79,8 +88,29 @@ document.querySelector("#resetFilters").addEventListener("click", () => {
   refresh();
 });
 
+const criteriaDialog = document.querySelector("#criteriaDialog");
+let criteriaReturnFocus = document.querySelector("#menuToggle");
+criteriaDialog.addEventListener("close", () => criteriaReturnFocus.focus());
+for (const id of ["openCriteria", "openDashboardCriteria"]) {
+  document.querySelector(`#${id}`).addEventListener("click", () => {
+    criteriaReturnFocus = document.querySelector(id === "openCriteria" ? "#menuToggle" : `#${id}`);
+    criteriaDialog.showModal();
+  });
+}
+for (const id of ["closeCriteria", "closeCriteriaBottom"]) {
+  document.querySelector(`#${id}`).addEventListener("click", () => criteriaDialog.close());
+}
+criteriaDialog.addEventListener("click", (event) => {
+  if (event.target === criteriaDialog) criteriaDialog.close();
+});
+
 document.querySelector("#closeReport").addEventListener("click", closeReport);
 document.querySelector("#closeReportBottom").addEventListener("click", closeReport);
+nodes.dialog.addEventListener("close", () => {
+  if (!nodes.dialog.open) resetReportView();
+});
+document.querySelector("#reportCurrent").addEventListener("click", () => selectReportVersion("current"));
+document.querySelector("#reportLegacy").addEventListener("click", () => selectReportVersion("legacy"));
 nodes.dialog.addEventListener("click", (event) => {
   if (event.target === nodes.dialog) closeReport();
 });
@@ -121,13 +151,14 @@ window.addEventListener("pageshow", () => {
 });
 
 function startLiveUpdates() {
-  if (document.hidden || eventSource || !window.EventSource) return;
+  if (!dashboardEnabled || document.hidden || eventSource || !window.EventSource) return;
   eventSource = new EventSource("/api/dashboard/events");
   eventSource.addEventListener("open", () => {
     liveConnected = true;
   });
   eventSource.addEventListener("error", () => {
     liveConnected = false;
+    if (dashboardEnabled) access.verifySession();
   });
   eventSource.addEventListener("dashboard-changed", () => scheduleLiveRefresh());
 }
@@ -141,6 +172,7 @@ function stopLiveUpdates() {
 }
 
 function scheduleLiveRefresh(delay = 250) {
+  if (!dashboardEnabled) return;
   liveDirty = true;
   if (document.hidden || liveTimer !== null) return;
   liveTimer = window.setTimeout(() => {
@@ -246,19 +278,22 @@ function customSelectOptions(select) {
 }
 
 async function pollSyncStatus() {
-  if (document.hidden) return;
+  if (!dashboardEnabled || document.hidden) return;
+  const epoch = dashboardEpoch;
   if (!liveConnected) {
     scheduleLiveRefresh();
     return;
   }
   try {
-    renderSync(await requestJson("/api/sync/status"));
+    const sync = await requestJson("/api/sync/status");
+    if (dashboardEnabled && epoch === dashboardEpoch) renderSync(sync);
   } catch {
     return;
   }
 }
 
 async function refresh({ keepOperators = false, background = false } = {}) {
+  if (!dashboardEnabled) return;
   if (background && state.controller) {
     scheduleLiveRefresh();
     return;
@@ -292,7 +327,7 @@ async function refresh({ keepOperators = false, background = false } = {}) {
     renderPagination();
     renderSync(sync);
   } catch (error) {
-    if (error.name === "AbortError") return;
+    if (["AbortError", "AccessChanged"].includes(error.name)) return;
     if (background) {
       liveDirty = true;
       retryDelay = 5000;
@@ -317,6 +352,7 @@ function buildParams({ includePage = false, includeOperator = true } = {}) {
   }
   if (state.filters.satisfaction) params.set("satisfaction", state.filters.satisfaction);
   if (state.filters.resolution) params.set("question_resolved", state.filters.resolution);
+  if (state.filters.needsReview) params.set("needs_review", state.filters.needsReview);
   if (state.filters.query) params.set("query", state.filters.query);
   if (includePage) {
     params.set("page", String(state.page));
@@ -333,6 +369,7 @@ function readFilters() {
     operatorExtension: nodes.operator.value,
     satisfaction: nodes.satisfaction.value,
     resolution: nodes.resolution.value,
+    needsReview: nodes.review.value,
     sort: nodes.sort.value,
     query: nodes.search.value.trim(),
   };
@@ -350,40 +387,44 @@ function initializeDates() {
 function renderSummary() {
   const summary = state.summary;
   const total = summary.total_calls;
-  const satisfaction = summary.satisfaction;
+  const satisfaction = summary.satisfaction || {};
+  const compatible = ["positive", "neutral", "negative", "unknown"].every((key) => Number.isFinite(satisfaction[key]))
+    && Number.isFinite(summary.needs_review_calls);
   const resolution = summary.resolution || { yes: 0, partial: 0, no: 0, unknown: 0 };
-  const satisfiedPercent = percent(satisfaction.satisfied, total);
-  const neutralPercent = percent(satisfaction.neutral, total);
-  const dissatisfiedPercent = percent(satisfaction.dissatisfied, total);
+  document.querySelector("#contractNotice").hidden = compatible;
+  for (const id of ["satisfactionTrigger", "reviewTrigger"]) {
+    const trigger = document.querySelector(`#${id}`);
+    trigger.disabled = !compatible;
+    trigger.title = compatible ? "" : "Фильтр появится после обновления формата отчётов на сервере";
+  }
   setText("heroTotal", total);
   setText("metricTotal", total);
   setText("metricResolved", `${percent(summary.resolved_calls, total)}%`);
-  setText("metricResolvedCount", `${summary.resolved_calls} разговоров`);
+  setText("metricResolvedCount", `${summary.resolved_calls || 0} разговоров`);
   setText("metricDuration", formatDuration(summary.average_duration_seconds));
-  setText("metricAttention", summary.attention_calls);
+  setText("metricAttention", compatible ? summary.attention_calls : "—");
   setText("qualityCount", `${total} отчётов`);
-  setText("countGood", satisfaction.satisfied);
-  setText("countNeutral", satisfaction.neutral);
-  setText("countBad", satisfaction.dissatisfied);
-  setText("percentGood", `${satisfiedPercent}%`);
-  setText("percentNeutral", `${neutralPercent}%`);
-  setText("percentBad", `${dissatisfiedPercent}%`);
-  setText("qualityGood", `${satisfiedPercent}% позитивный фон`);
-  setText("qualityNeutral", `${neutralPercent}% нейтральный фон`);
-  setText("qualityBad", `${dissatisfiedPercent}% негативный фон`);
+  for (const [key, suffix, description] of [
+    ["positive", "Good", "позитивный фон"],
+    ["neutral", "Neutral", "нейтральный фон"],
+    ["negative", "Bad", "негативный фон"],
+    ["unknown", "Unknown", "не определено"],
+  ]) {
+    setText(`count${suffix}`, compatible ? satisfaction[key] : "—");
+    setText(`percent${suffix}`, compatible ? `${percent(satisfaction[key], total)}%` : "—");
+    setText(`quality${suffix}`, compatible ? `${percent(satisfaction[key], total)}% ${description}` : `— ${description}`);
+  }
   setText("resolutionCount", `${total} отчётов`);
-  setText("resolutionYes", resolution.yes);
-  setText("resolutionPartial", resolution.partial);
-  setText("resolutionNo", resolution.no);
-  setText("resolutionUnknown", resolution.unknown);
-  setText("resolutionYesPercent", `${percent(resolution.yes, total)}%`);
-  setText("resolutionPartialPercent", `${percent(resolution.partial, total)}%`);
-  setText("resolutionNoPercent", `${percent(resolution.no, total)}%`);
-  setText("resolutionUnknownPercent", `${percent(resolution.unknown, total)}%`);
-  document.querySelectorAll(".quality-ribbon").forEach((ribbon) => {
-    ribbon.style.setProperty("--good-share", `${Math.max(satisfiedPercent, 1)}fr`);
-    ribbon.style.setProperty("--neutral-share", `${Math.max(neutralPercent, 1)}fr`);
-    ribbon.style.setProperty("--bad-share", `${Math.max(dissatisfiedPercent, 1)}fr`);
+  for (const key of ["yes", "partial", "no", "unknown"]) {
+    const suffix = key[0].toUpperCase() + key.slice(1);
+    setText(`resolution${suffix}`, resolution[key]);
+    setText(`resolution${suffix}Percent`, `${percent(resolution[key], total)}%`);
+  }
+  document.querySelectorAll(".quality-ribbon:not(.compact)").forEach((ribbon) => {
+    ribbon.hidden = !compatible || total === 0;
+    for (const [key, share] of [["positive", "good"], ["neutral", "neutral"], ["negative", "bad"], ["unknown", "unknown"]]) {
+      ribbon.style.setProperty(`--${share}-share`, `${compatible ? satisfaction[key] : 0}fr`);
+    }
   });
   setText("activePeriod", `${formatDate(state.filters.dateFrom)} — ${formatDate(state.filters.dateTo)}`);
 }
@@ -438,12 +479,12 @@ function renderCalls() {
         <tr>
           <td>${formatDateTime(call.started_at)}</td>
           <td class="id">${escapeHtml(call.call_id)}</td>
-          <td class="person"><strong>${escapeHtml(call.operator_name)}</strong><small>Внутренний ${escapeHtml(call.operator_extension)}</small></td>
-          <td class="person"><strong>${escapeHtml(call.caller_name || "Имя не определено")}</strong><small>${escapeHtml(call.caller_id || "Caller ID отсутствует")}</small></td>
-          <td>${escapeHtml(call.summary)}</td>
+          <td class="person"><strong>${escapeHtml(call.operator_name || "—")}</strong><small>Внутренний ${escapeHtml(call.operator_extension || "—")}</small></td>
+          <td class="person"><strong>${escapeHtml(callerName(call.caller_name))}</strong><small>${escapeHtml(call.caller_id || "Caller ID отсутствует")}</small></td>
+          <td>${escapeHtml(call.summary || "")}</td>
           <td class="id">${formatDuration(call.duration_seconds)}</td>
-          <td><span class="pill ${call.satisfaction}">${labels[call.satisfaction] || "Не определено"}</span></td>
-          <td><span class="pill resolution ${call.question_resolved}">${labels[call.question_resolved] || "Не определено"}</span></td>
+          <td>${renderCallAssessment(call)}</td>
+          <td><span class="pill resolution ${resolutionValue(call.question_resolved)}">${labels[resolutionValue(call.question_resolved)]}</span></td>
           <td><button class="report-link" type="button" data-call-id="${escapeHtml(call.call_id)}">Открыть →</button></td>
         </tr>`,
     )
@@ -503,53 +544,153 @@ function renderStorageStatus(storage = {}) {
 }
 
 async function openReport(callId) {
+  if (!dashboardEnabled) return;
+  resetReportView();
   state.selectedCallId = callId;
   nodes.reportContent.innerHTML = '<div class="empty">Загрузка отчёта…</div>';
-  nodes.downloadPdf.href = `/api/calls/${encodeURIComponent(callId)}/report.pdf`;
   nodes.dialog.showModal();
-  try {
-    const report = await requestJson(`/api/calls/${encodeURIComponent(callId)}/report`);
-    renderReport(report);
-  } catch (error) {
-    nodes.reportContent.innerHTML = `<div class="error">${escapeHtml(error.message)}</div>`;
+  await loadReportVersion("current", { initial: true });
+}
+
+function renderReportVersionStatus(message) {
+  document.querySelector("#reportVersionControl").hidden = !reportView.hasLegacy;
+  document.querySelector("#reportCurrent").setAttribute("aria-pressed", String(reportView.active === "current"));
+  document.querySelector("#reportLegacy").setAttribute("aria-pressed", String(reportView.active === "legacy"));
+  nodes.reportContent.setAttribute("aria-busy", String(reportView.loading));
+  const stamp = reportView.metadata?.[`${reportView.active}_generated_at`];
+  document.querySelector("#reportVersionStatus").textContent = message ?? (reportView.hasLegacy
+    ? `${reportView.active === "current" ? "Текущий отчёт" : "Старый отчёт"}${stamp ? ` · ${formatDateTime(stamp)}` : ""}` : "");
+  if (reportView.loaded && !reportView.loading && state.selectedCallId) {
+    nodes.downloadPdf.href = `/api/calls/${encodeURIComponent(state.selectedCallId)}/report.pdf${reportView.active === "legacy" ? "?version=legacy" : "?version=current"}`;
+    nodes.downloadPdf.removeAttribute("aria-disabled");
+    nodes.downloadPdf.removeAttribute("tabindex");
+  } else {
+    nodes.downloadPdf.removeAttribute("href");
+    nodes.downloadPdf.setAttribute("aria-disabled", "true");
+    nodes.downloadPdf.setAttribute("tabindex", "-1");
   }
 }
 
-function renderReport(report) {
+async function selectReportVersion(version) {
+  if (!dashboardEnabled || !nodes.dialog.open || !state.selectedCallId || !reportView.hasLegacy || !["current", "legacy"].includes(version)) return;
+  if (version === reportView.active && reportView.loaded) {
+    reportView.controller?.abort();
+    reportView.requestId++;
+    reportView.loading = false;
+    document.querySelector("#reportVersionStatus").classList.remove("is-error");
+    renderReportVersionStatus();
+    return;
+  }
+  await loadReportVersion(version);
+}
+
+async function loadReportVersion(version, { initial = false } = {}) {
+  reportView.controller?.abort();
+  const controller = new AbortController();
+  reportView.controller = controller;
+  const ticket = ++reportView.requestId;
+  const callId = state.selectedCallId;
+  const epoch = dashboardEpoch;
+  const relevant = () => dashboardEnabled && nodes.dialog.open && epoch === dashboardEpoch && state.selectedCallId === callId && ticket === reportView.requestId;
+  reportView.loading = true;
+  document.querySelector("#reportVersionStatus").classList.remove("is-error");
+  renderReportVersionStatus(`Загрузка ${version === "legacy" ? "старого" : "текущего"} отчёта…`);
+  try {
+    const report = version === "legacy" && reportView.embeddedLegacy
+      ? reportView.embeddedLegacy
+      : await requestJson(`/api/calls/${encodeURIComponent(callId)}/report${initial ? "" : `?version=${version}`}`, controller.signal);
+    if (!relevant()) return;
+    if (!report || typeof report !== "object" || Array.isArray(report)) throw new Error("Не удалось прочитать отчёт.");
+    if (report.report_versions?.active && report.report_versions.active !== version) throw new Error("Сервер вернул другую версию отчёта. Повторите попытку.");
+    if (initial) {
+      reportView.hasLegacy = report.report_versions?.has_legacy === true;
+      reportView.metadata = report.report_versions || null;
+      reportView.embeddedLegacy = report.legacy_report && typeof report.legacy_report === "object" && !Array.isArray(report.legacy_report) ? report.legacy_report : null;
+    } else if (report.report_versions) {
+      reportView.metadata = { ...reportView.metadata, ...report.report_versions };
+      if (Object.hasOwn(report.report_versions, "has_legacy")) reportView.hasLegacy = report.report_versions.has_legacy === true;
+    }
+    renderReport(report, { preserveAudio: reportView.loaded, legacy: version === "legacy" });
+    reportView.active = version;
+    reportView.loaded = true;
+    reportView.loading = false;
+    renderReportVersionStatus();
+  } catch (error) {
+    if (!relevant() || ["AccessChanged", "AbortError"].includes(error.name)) return;
+    reportView.loading = false;
+    document.querySelector("#reportVersionStatus").classList.add("is-error");
+    if (!reportView.loaded) nodes.reportContent.innerHTML = `<div class="error">${escapeHtml(error.message)}</div>`;
+    renderReportVersionStatus(error.message);
+  }
+}
+
+function renderReport(report, { preserveAudio = false, legacy = false } = {}) {
   const call = report.call || {};
   const caller = report.caller || {};
   const operator = report.operator || {};
   const analysis = report.analysis || {};
+  const compatible = report.schema_version === 2;
   const emotional = analysis.emotional_assessment || {};
-  const satisfaction = analysis.client_satisfaction?.value || analysis.satisfaction || "unknown";
-  const resolution = analysis.question_resolved?.value || "unknown";
+  const tone = emotionalValue(emotional.value);
+  const resolution = resolutionValue(analysis.question_resolved?.value);
+  const review = reviewStatus(analysis.question_resolved?.confidence, emotional.confidence);
   const transcript = report.transcript?.segments || [];
   document.querySelector("#reportTitle").textContent = `Звонок ${call.id || ""}`;
-  nodes.reportContent.innerHTML = `
-    ${renderAudioPlayer(report.audio)}
+  const html = `
+    ${!compatible ? '<p class="contract-notice">Исторический отчёт: прежний формат оценки. Новые эмоциональные показатели недоступны; PDF также содержит прежний отчёт.</p>' : ""}
+    ${compatible ? renderReview(review) : ""}
     <section class="report-meta">
       ${meta("Оператор", `${operator.name || "—"} · ID ${operator.id || "—"} · ${operator.extension || "—"}`)}
-      ${meta("Звонящий", `${caller.name || "Имя не определено"} · ${caller.id || "Caller ID отсутствует"}`)}
+      ${meta("Заявитель / владелец записи", `${callerName(caller.name)} · ${caller.id || "Caller ID отсутствует"}`)}
       ${meta("Дата", formatDateTime(call.started_at))}
       ${meta("Длительность", formatDuration(call.duration_seconds))}
       ${meta("Файл", (call.recording_filenames || []).join(", ") || "—")}
       ${meta("Очередь", `${call.queue?.name || "—"} · ${call.queue?.extension || "—"}`)}
     </section>
+    ${compatible ? `<p class="report-note">Имя относится к заявителю или владельцу записи и не подтверждает личность владельца голоса.</p>
     <section class="outcome-grid" aria-label="Результат и эмоциональная оценка">
-      ${outcome("Эмоция клиента", labels[satisfaction] || "Не определено", satisfaction)}
-      ${outcome("Вопрос решён", labels[resolution] || "Не определено", `resolution ${resolution}`)}
-    </section>
-    <section class="report-section"><h3>Итог разговора</h3><p>${escapeHtml(analysis.summary || "Нет данных")}</p></section>
-    <section class="report-section emotion-section">
-      <h3>Эмоциональный окрас</h3>
-      <p class="emotion-overall">${escapeHtml(emotional.overall || "Эмоциональный окрас не определён")}</p>
+      ${outcome("Эмоциональный окрас диалога", labels[tone], tone, emotional.evidence, emotional.overall)}
+      ${outcome("Вопрос решён", labels[resolution], `resolution ${resolution}`, analysis.question_resolved?.evidence)}
+    </section>` : legacy ? renderHistoricalAssessments(analysis) : ""}
+    <section class="report-section"><h3>${compatible ? "Итог разговора" : "Историческое описание"}</h3><p>${escapeHtml(analysis.summary || "Нет данных")}</p></section>
+    ${renderKeyPoints(analysis.key_points)}
+    ${compatible || legacy ? `<section class="report-section emotion-section">
+      <h3>Акустические метки голоса</h3>
+      <p class="report-note">Метки звучания голоса показаны отдельно от оценки диалога. Они не измеряют силу эмоции и сами по себе не означают негативный окрас.</p>
+      ${!compatible && emotional.overall ? `<p>${escapeHtml(emotional.overall)}</p>` : ""}
+      ${!compatible && Array.isArray(emotional.evidence) ? `<ul>${emotional.evidence.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>` : ""}
       <div class="emotion-grid">
         ${renderEmotionRole("Клиент", emotional.client_emotions)}
         ${renderEmotionRole("Оператор", emotional.operator_emotions)}
       </div>
-    </section>
+    </section>` : ""}
     <section class="report-section"><h3>Расшифровка</h3><div class="transcript">${transcript.map(renderTranscript).join("") || '<div class="empty">Расшифровка отсутствует.</div>'}</div></section>`;
-  initializeAudioPlayer();
+  const player = nodes.reportContent.querySelector(".recording-player");
+  const audio = player?.querySelector("audio");
+  const body = nodes.reportContent.querySelector("[data-report-body]");
+  const sameAudio = !report.audio || (audio ? report.audio.available && audio.getAttribute("src") === report.audio.url : !report.audio.available);
+  if (preserveAudio && player && body && sameAudio) body.innerHTML = html;
+  else {
+    audio?.pause();
+    nodes.reportContent.innerHTML = `${renderAudioPlayer(report.audio ?? reportView.audio ?? {})}<div data-report-body>${html}</div>`;
+    initializeAudioPlayer();
+  }
+  if (report.audio) reportView.audio = report.audio;
+}
+
+function renderKeyPoints(points) {
+  return Array.isArray(points) && points.length
+    ? `<section class="report-section"><h3>Ключевые моменты</h3><ul>${points.map((point) => `<li>${escapeHtml(point)}</li>`).join("")}</ul></section>` : "";
+}
+
+function renderHistoricalAssessments(analysis) {
+  const satisfaction = analysis.client_satisfaction;
+  const oldLabels = { satisfied: "Удовлетворён", neutral: "Нейтрально", dissatisfied: "Не удовлетворён", unknown: "Не определено" };
+  const score = Number.isInteger(satisfaction?.score_1_5) && satisfaction.score_1_5 >= 1 && satisfaction.score_1_5 <= 5 ? ` · ${satisfaction.score_1_5}/5` : "";
+  return `<section class="outcome-grid" aria-label="Оценки старого отчёта">
+    ${satisfaction ? outcome("Удовлетворённость клиента · старый отчёт", `${oldLabels[satisfaction.value] || "Не определено"}${score}`, "unknown", satisfaction.evidence) : ""}
+    ${analysis.question_resolved ? outcome("Вопрос решён · старый отчёт", labels[resolutionValue(analysis.question_resolved.value)], `resolution ${resolutionValue(analysis.question_resolved.value)}`, analysis.question_resolved.evidence) : ""}
+  </section>`;
 }
 
 function renderAudioPlayer(audio = {}) {
@@ -580,6 +721,7 @@ function initializeAudioPlayer() {
   const current = player.querySelector("[data-audio-current]");
   const duration = player.querySelector("[data-audio-duration]");
   const volume = player.querySelector("[data-audio-volume]");
+  audio.addEventListener("error", () => access.verifySession());
 
   const renderState = () => {
     const length = Number.isFinite(audio.duration) ? audio.duration : 0;
@@ -618,10 +760,10 @@ function renderTranscript(segment) {
 }
 
 function renderEmotionRole(title, emotions = []) {
-  const values = [...new Set(emotions.map((value) => emotionLabel(value)))];
+  const values = [...new Set((Array.isArray(emotions) ? emotions : []).map((value) => emotionLabel(value)))];
   const tags = values.length
     ? values.map((value) => `<span class="emotion-tag">${escapeHtml(value)}</span>`).join("")
-    : '<span class="emotion-tag muted">Не определён</span>';
+    : '<span class="emotion-tag muted">Нет акустических данных</span>';
   return `<article class="emotion-role"><strong>${title}</strong><div class="emotion-tags">${tags}</div></article>`;
 }
 
@@ -634,14 +776,60 @@ function meta(label, value) {
   return `<div><span>${label}</span><strong>${escapeHtml(String(value))}</strong></div>`;
 }
 
-function outcome(label, value, className) {
-  return `<article class="outcome-card"><span>${label}</span><strong class="pill ${className}">${escapeHtml(value)}</strong></article>`;
+function outcome(label, value, className, evidence = [], description = "") {
+  const items = Array.isArray(evidence) ? evidence : [];
+  return `<article class="outcome-card"><span>${label}</span><strong class="pill ${className}">${escapeHtml(value)}</strong>${description ? `<p class="emotion-overall">${escapeHtml(description)}</p>` : ""}<div class="assessment-evidence"><strong>Основания</strong>${items.length ? `<ul>${items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>` : '<p>Основания не указаны.</p>'}</div></article>`;
+}
+
+function validConfidence(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+function reviewStatus(resolutionConfidence, emotionalConfidence) {
+  const available = validConfidence(resolutionConfidence) && validConfidence(emotionalConfidence);
+  const confidence = available ? Math.min(resolutionConfidence, emotionalConfidence) : null;
+  return { available, confidence, needsReview: available && confidence < .60 };
+}
+
+function renderReview(review) {
+  return review.needsReview ? '<p class="report-review"><span class="pill review">Требует проверки</span></p>' : "";
+}
+
+function emotionalValue(value) {
+  return ["positive", "neutral", "negative", "unknown"].includes(value) ? value : "unknown";
+}
+
+function resolutionValue(value) {
+  return ["yes", "partial", "no", "unknown"].includes(value) ? value : "unknown";
+}
+
+function renderCallAssessment(call) {
+  if (!reviewStatus(call.resolution_confidence, call.emotional_confidence).available) {
+    return '<span class="pill unknown">Прежняя оценка</span>';
+  }
+  const value = emotionalValue(call.satisfaction);
+  return `<span class="pill ${value}">${labels[value]}</span>`;
+}
+
+function callerName(value) {
+  return !value || value === "unknown" ? "Имя не определено" : value;
 }
 
 function closeReport() {
-  nodes.reportContent.querySelector("audio")?.pause();
   nodes.dialog.close();
+  resetReportView();
+}
+
+function resetReportView() {
+  reportView.controller?.abort();
+  reportView.requestId++;
+  nodes.reportContent.querySelector("audio")?.pause();
   state.selectedCallId = null;
+  Object.assign(reportView, { active: "current", metadata: null, hasLegacy: false, embeddedLegacy: null, audio: null, loaded: false, loading: false, controller: null });
+  nodes.reportContent.innerHTML = "";
+  document.querySelector("#reportTitle").textContent = "Детали разговора";
+  document.querySelector("#reportVersionStatus").classList.remove("is-error");
+  renderReportVersionStatus();
 }
 
 function renderLoading() {
@@ -653,10 +841,21 @@ function renderError(message) {
 }
 
 async function requestJson(url, signal) {
-  const response = await fetch(url, { headers: { Accept: "application/json" }, signal });
+  const requestEpoch = dashboardEpoch;
+  const response = await fetch(url, { headers: { Accept: "application/json" }, signal, credentials: "same-origin", cache: "no-store" });
+  signal?.throwIfAborted();
   if (!response.ok) {
-    const detail = await response.json().then((value) => value.detail).catch(() => response.statusText);
-    throw new Error(detail || `HTTP ${response.status}`);
+    const payload = await response.json().catch(() => ({}));
+    signal?.throwIfAborted();
+    if (response.status === 401 || (response.status === 403 && payload.code === "password_change_required") || payload.code === "auth_unavailable") {
+      if (requestEpoch === dashboardEpoch && dashboardEnabled) await access.handleDataError(response.status, payload.code);
+      const error = new Error("Требуется вход в систему");
+      error.name = "AccessChanged";
+      throw error;
+    }
+    const detail = payload.detail || response.statusText;
+    if (response.status === 422) throw new Error("Проверьте значения фильтров. Если сервер использует прежний формат оценки, сбросьте фильтры.");
+    throw new Error(typeof detail === "string" && detail ? detail : `Не удалось загрузить данные (${response.status})`);
   }
   return await response.json();
 }
@@ -723,5 +922,41 @@ function escapeHtml(value) {
     .replaceAll("'", "&#039;");
 }
 
-refresh();
-startLiveUpdates();
+const access = createAccessUI({
+  onNavigate() {
+    navigation.close({ immediate: true, restoreFocus: false });
+    datePickers.forEach((picker) => picker.close());
+  },
+  onUnlock() {
+    dashboardEnabled = true;
+    refresh();
+    startLiveUpdates();
+  },
+  onLock(view) {
+    dashboardEnabled = false;
+    dashboardEpoch++;
+    state.controller?.abort();
+    state.controller = null;
+    liveDirty = false;
+    stopLiveUpdates();
+    closeReport();
+    criteriaDialog.close();
+    nodes.reportContent.innerHTML = "";
+    nodes.downloadPdf.removeAttribute("href");
+    nodes.journal.innerHTML = "";
+    nodes.operators.innerHTML = "";
+    nodes.pagination.hidden = true;
+    nodes.toast.hidden = true;
+    state.calls = [];
+    state.operators = [];
+    state.summary = null;
+    state.totalItems = 0;
+    if (!["users", "profile", "changed"].includes(view)) {
+      nodes.search.value = "";
+      setCustomSelectOptions(nodes.operator, [{ value: "", label: "Все операторы" }], "");
+      readFilters();
+    }
+    for (const id of ["heroTotal", "metricTotal", "metricResolved", "metricResolvedCount", "metricDuration", "metricAttention", "countGood", "countNeutral", "countBad", "countUnknown", "qualityGood", "qualityNeutral", "qualityBad", "qualityUnknown", "qualityCount", "percentGood", "percentNeutral", "percentBad", "percentUnknown", "resolutionCount", "resolutionYes", "resolutionPartial", "resolutionNo", "resolutionUnknown", "resolutionYesPercent", "resolutionPartialPercent", "resolutionNoPercent", "resolutionUnknownPercent", "journalCount", "operatorCount"]) setText(id, "—");
+  },
+});
+access.start();

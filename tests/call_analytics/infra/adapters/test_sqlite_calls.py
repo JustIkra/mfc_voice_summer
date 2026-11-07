@@ -74,7 +74,9 @@ async def test_register_is_idempotent_and_persists_operator(tmp_path: Path) -> N
 async def test_job_repository_round_trips_attempts_and_error(tmp_path: Path) -> None:
     repository = _repository(tmp_path)
     recording = _recording()
-    job = CallProcessingJob.create(recording.id.value, recording.id, NOW)
+    job = CallProcessingJob.create(
+        recording.id.value, recording.id, NOW, call_started_at=recording.started_at
+    )
     await repository.register(recording, job)
     failed = job.start_stage(JobStage.TRANSCRIBE).fail_stage(
         JobStage.TRANSCRIBE,

@@ -116,6 +116,10 @@ class VoiceModelDiarizer(_VoiceModelClient, SpeakerDiarizer):
                 )
                 for item in payload.get("segments", ())
             ),
+            overlap_spans=tuple(
+                TimeSpan.from_seconds(float(item["start"]), float(item["end"]))
+                for item in payload.get("overlap_spans", ())
+            ),
         )
 
 

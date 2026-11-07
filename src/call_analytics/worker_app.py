@@ -5,7 +5,7 @@ import logging
 import os
 from datetime import datetime, timedelta
 
-from call_analytics.bootstrap import MSK, build_application
+from call_analytics.bootstrap import MSK, build_worker_application
 from domain import JobStatus
 
 LOGGER = logging.getLogger(__name__)
@@ -14,7 +14,7 @@ LOGGER = logging.getLogger(__name__)
 async def run_worker() -> None:
     logging.basicConfig(level=os.getenv("VOICE_LOG_LEVEL", "INFO"))
     idle_sleep = float(os.getenv("VOICE_WORKER_IDLE_SLEEP_SECONDS", "1"))
-    app = build_application()
+    app = build_worker_application()
     active_jobs = [
         *await app.jobs.list_by_status(JobStatus.PENDING),
         *await app.jobs.list_by_status(JobStatus.RUNNING),

@@ -10,6 +10,7 @@ import numpy as np
 import soundfile as sf
 import torch
 from asr_fallback import transcribe_with_word_timestamp_fallback
+from diarization_output import serialize_diarization
 from fastapi import FastAPI, HTTPException
 from faster_whisper import WhisperModel
 from logging_config import get_logger
@@ -188,19 +189,12 @@ def diarize(request: AudioRequest) -> dict[str, Any]:
         {"waveform": waveform, "sample_rate": sr},
         num_speakers=2,
     )
-    annotation = getattr(
-        diarization_output,
-        "exclusive_speaker_diarization",
-        getattr(diarization_output, "speaker_diarization", diarization_output),
-    )
+    result = serialize_diarization(diarization_output)
     del waveform
     clear_cuda()
     return {
         "model": DIARIZATION_MODEL,
-        "segments": [
-            {"start": float(turn.start), "end": float(turn.end), "speaker": str(speaker)}
-            for turn, _, speaker in annotation.itertracks(yield_label=True)
-        ],
+        **result,
     }
 
 

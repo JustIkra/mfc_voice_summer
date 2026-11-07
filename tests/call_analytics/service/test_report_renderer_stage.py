@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -16,7 +17,7 @@ from call_analytics.infra.adapters.noop import (
 )
 from call_analytics.infra.adapters.reporting import ReportLabReportRenderer
 from call_analytics.infra.adapters.reporting.pdf import (
-    _client_emotion,
+    _emotional_tone,
     _payload_sections,
     _resolution,
 )
@@ -31,7 +32,6 @@ from domain import (
     EmotionAnalysis,
     JobStatus,
     RecordingId,
-    Satisfaction,
     Transcript,
 )
 from tests.call_analytics.service.conftest import FakeRecordingSource
@@ -51,17 +51,48 @@ async def test_payload_pdf_focuses_on_emotional_assessment() -> None:
             "recommendations": ["Рекомендация"],
             "emotional_assessment": {
                 "overall": "Разговор прошёл спокойно.",
-                "client_emotions": ["happy"],
+                "client_emotions": ["positive"],
                 "operator_emotions": ["neutral"],
             },
         }
     )
 
-    assert [name for name, _ in sections] == ["Краткое содержание", "Эмоциональный окрас"]
+    assert [name for name, _ in sections] == [
+        "Краткое содержание",
+        "Эмоциональный окрас",
+        "Основания решения вопроса",
+        "Основания эмоционального окраса",
+    ]
     assert "Клиент: позитив" in str(sections[1][1])
-    assert "Оператор: спокойствие" in str(sections[1][1])
-    assert _client_emotion("dissatisfied") == "негативная"
+    assert "Оператор: нейтральная речь" in str(sections[1][1])
+    assert _emotional_tone("negative") == "негативный"
+    assert _emotional_tone("unknown") == "не определено"
     assert _resolution("yes") == "да"
+
+
+@pytest.mark.parametrize("confidence", [0.5999, 0.60, 0.9])
+async def test_payload_pdf_hides_confidence_and_only_shows_positive_review_tag(
+    monkeypatch, confidence
+) -> None:
+    from tests.call_analytics.test_web import REPORT_PAYLOAD
+
+    payload = deepcopy(REPORT_PAYLOAD)
+    payload["analysis"]["question_resolved"]["confidence"] = confidence
+    payload["analysis"]["overall_confidence"] = confidence
+    payload["analysis"]["needs_review"] = confidence < 0.60
+    renderer = ReportLabReportRenderer()
+    texts = []
+    original = renderer._paragraph
+
+    def capture(paragraph_cls, value, style):
+        texts.append(str(value))
+        return original(paragraph_cls, value, style)
+
+    monkeypatch.setattr(renderer, "_paragraph", capture)
+    assert (await renderer.render_payload(payload)).startswith(b"%PDF")
+    assert not any("уверенность" in text.lower() for text in texts)
+    assert not {"90%", "60%", "<60%"} & set(texts)
+    assert texts.count("Требует проверки") == int(confidence < 0.60)
 
 
 class FakeReportRenderer(ReportRenderer):
@@ -201,7 +232,6 @@ async def test_reportlab_renderer_maps_missing_dependency_to_port_error(monkeypa
         await renderer.render(
             CallReport(
                 recording_id=RID,
-                satisfaction=Satisfaction.NEUTRAL,
                 summary="summary",
                 key_points=(),
                 generated_at=NOW,

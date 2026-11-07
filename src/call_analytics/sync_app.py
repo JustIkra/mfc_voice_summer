@@ -7,7 +7,14 @@ import os
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, time, timedelta
 
-from call_analytics.bootstrap import MSK, Application, build_application
+from call_analytics.bootstrap import (
+    MSK,
+    Application,
+    BackfillApplication,
+    SyncApplication,
+    build_backfill_application,
+    build_sync_application,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -17,16 +24,20 @@ def next_run(now: datetime, scheduled: time) -> datetime:
     return candidate if candidate > now else candidate + timedelta(days=1)
 
 
-async def run_once(limit: int | None = None, application: Application | None = None) -> None:
-    app = application or build_application()
+async def run_once(
+    limit: int | None = None, application: Application | SyncApplication | None = None
+) -> None:
+    app = application or build_sync_application()
     await app.sync.run_once(
         datetime.now(MSK),
         limit=limit if limit is not None else app.settings.sync_batch_limit,
     )
 
 
-async def run_backfill(limit: int = 250, application: Application | None = None) -> None:
-    app = application or build_application()
+async def run_backfill(
+    limit: int = 250, application: Application | BackfillApplication | None = None
+) -> None:
+    app = application or build_backfill_application()
     result = await app.sync.backfill_audio(limit)
     LOGGER.info(
         "audio backfill found=%s archived=%s skipped=%s failed=%s",
@@ -38,11 +49,11 @@ async def run_backfill(limit: int = 250, application: Application | None = None)
 
 
 async def run_scheduler(
-    application: Application | None = None,
+    application: Application | SyncApplication | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(MSK),
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> None:
-    app = application or build_application()
+    app = application or build_sync_application()
     if not app.settings.sync_enabled:
         LOGGER.info("Grandstream scheduler is disabled")
         await asyncio.Event().wait()

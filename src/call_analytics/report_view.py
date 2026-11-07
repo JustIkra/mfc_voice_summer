@@ -13,9 +13,10 @@ from domain import (
 )
 
 _SATISFACTION_LABELS = {
-    Satisfaction.SATISFIED: "удовлетворён",
-    Satisfaction.NEUTRAL: "нейтральная",
-    Satisfaction.DISSATISFIED: "не удовлетворён",
+    Satisfaction.POSITIVE: "позитивный",
+    Satisfaction.NEUTRAL: "нейтральный",
+    Satisfaction.NEGATIVE: "негативный",
+    Satisfaction.UNKNOWN: "не определено",
 }
 _QUESTION_RESOLUTION_LABELS = {
     "yes": "да",
@@ -23,29 +24,24 @@ _QUESTION_RESOLUTION_LABELS = {
     "partial": "частично",
     "unknown": "неизвестно",
 }
-_CLIENT_SATISFACTION_LABELS = {
-    "satisfied": "удовлетворён",
-    "neutral": "нейтральная",
-    "dissatisfied": "не удовлетворён",
-    "unknown": "неизвестно",
-}
 
 
 def report_summary_rows(report: CallReport) -> list[tuple[str, str]]:
-    return [
+    rows = [
         ("Решён ли вопрос", localize_question_resolution(report.question_resolved.value)),
-        ("Уверенность", format_confidence(report.question_resolved.confidence)),
-        (
-            "Удовлетворённость клиента",
-            localize_client_satisfaction(report.client_satisfaction.value),
-        ),
+        ("Эмоциональный окрас диалога", localize_satisfaction(report.satisfaction)),
     ]
+    if report.needs_review:
+        rows.append(("Требует проверки", "да"))
+    return rows
 
 
 def report_to_public_json(report: CallReport) -> dict[str, Any]:
     return {
         "recording_id": report.recording_id.value,
         "satisfaction": localize_satisfaction(report.satisfaction),
+        "overall_confidence": format_confidence(report.overall_confidence),
+        "needs_review": report.needs_review,
         "voice_sources": {
             "client": report.client_speaker,
             "operator": report.operator_speaker,
@@ -58,12 +54,9 @@ def report_to_public_json(report: CallReport) -> dict[str, Any]:
             "confidence": format_confidence(report.question_resolved.confidence),
             "evidence": list(report.question_resolved.evidence),
         },
-        "client_satisfaction": {
-            "value": localize_client_satisfaction(report.client_satisfaction.value),
-            "confidence": format_confidence(report.client_satisfaction.confidence),
-            "evidence": list(report.client_satisfaction.evidence),
-        },
         "emotional_assessment": {
+            "value": localize_satisfaction(report.satisfaction),
+            "confidence": format_confidence(report.emotional_assessment.confidence),
             "overall": report.emotional_assessment.overall,
             "client_emotions": list(report.emotional_assessment.client_emotions),
             "operator_emotions": list(report.emotional_assessment.operator_emotions),
@@ -82,13 +75,9 @@ def localize_question_resolution(value: str) -> str:
     return _QUESTION_RESOLUTION_LABELS.get(value.strip().lower(), value)
 
 
-def localize_client_satisfaction(value: str) -> str:
-    return _CLIENT_SATISFACTION_LABELS.get(value.strip().lower(), value)
-
-
 def format_confidence(value: float) -> str:
     percent = max(0, min(100, floor(value * 100 + 0.5)))
-    return f"{percent}%"
+    return "<60%" if value < 0.60 and percent >= 60 else f"{percent}%"
 
 
 def voice_source_rows(report: CallReport, diarized: DiarizedTranscript) -> list[tuple[str, str]]:
@@ -156,7 +145,6 @@ def _speaker_label(speaker: str | None, report: CallReport) -> str:
 
 __all__ = [
     "format_confidence",
-    "localize_client_satisfaction",
     "localize_question_resolution",
     "localize_satisfaction",
     "report_summary_rows",
@@ -164,3 +152,60 @@ __all__ = [
     "transcript_rows",
     "voice_source_rows",
 ]
+
+
+def render_legacy_report_pdf(payload: dict[str, object]) -> bytes:
+    import html
+    from collections.abc import Mapping
+    from io import BytesIO
+    from pathlib import Path
+
+    from reportlab.lib.styles import ParagraphStyle  # type: ignore[import-untyped]
+    from reportlab.pdfbase import pdfmetrics  # type: ignore[import-untyped]
+    from reportlab.pdfbase.ttfonts import TTFont  # type: ignore[import-untyped]
+    from reportlab.platypus import Paragraph, SimpleDocTemplate  # type: ignore[import-untyped]
+
+    font = "Helvetica"
+    for candidate in (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/Library/Fonts/Arial Unicode.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    ):
+        if Path(candidate).exists():
+            font = "LegacyReportFont"
+            pdfmetrics.registerFont(TTFont(font, candidate))
+            break
+    style = ParagraphStyle("LegacyReport", fontName=font, fontSize=10, leading=14)
+    story = [Paragraph("Исходный отчёт", style)]
+    labels = {
+        "analysis": "Анализ",
+        "summary": "Краткое содержание",
+        "satisfaction": "Удовлетворённость (историческая оценка)",
+        "client_satisfaction": "Удовлетворённость клиента",
+        "score_1_5": "Оценка от 1 до 5",
+        "key_points": "Ключевые моменты",
+        "evidence": "Основания",
+        "transcript": "Расшифровка",
+        "generated_at": "Дата отчёта",
+        "emotional_assessment": "Акустическая оценка",
+    }
+
+    def append(value: object, path: str = "") -> None:
+        if isinstance(value, Mapping):
+            for key, item in value.items():
+                if key in {"audio", "report_versions", "download_pdf_url"}:
+                    continue
+                label = labels.get(str(key), str(key))
+                append(item, f"{path} / {label}" if path else label)
+        elif isinstance(value, list | tuple):
+            for item in value:
+                append(item, path)
+        else:
+            text = html.escape(f"{path}: {value}").replace("\n", "<br/>")
+            story.append(Paragraph(text, style))
+
+    append(payload)
+    output = BytesIO()
+    SimpleDocTemplate(output).build(story)
+    return output.getvalue()

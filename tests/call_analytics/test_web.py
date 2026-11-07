@@ -32,7 +32,7 @@ NOW = datetime(2026, 8, 22, 12, 0, tzinfo=MSK)
 CALL_ID = "cdr:group-001"
 OGG_BYTES = b"OggS0123456789"
 REPORT_PAYLOAD: dict[str, object] = {
-    "schema_version": 1,
+    "schema_version": 2,
     "call": {
         "id": CALL_ID,
         "acct_id": "901",
@@ -49,18 +49,16 @@ REPORT_PAYLOAD: dict[str, object] = {
     },
     "operator": {"id": 14, "extension": "11198", "name": "Оператор"},
     "analysis": {
-        "satisfaction": "satisfied",
+        "satisfaction": "positive",
+        "overall_confidence": 0.9,
+        "needs_review": False,
         "question_resolved": {"value": "yes", "confidence": 0.9, "evidence": []},
-        "client_satisfaction": {
-            "value": "satisfied",
-            "score_1_5": 5,
-            "confidence": 0.9,
-            "evidence": [],
-        },
         "summary": "Вопрос решён.",
         "key_points": ["Назван срок"],
         "emotional_assessment": {
-            "overall": "Спокойный разговор",
+            "value": "positive",
+            "confidence": 0.9,
+            "overall": "Доброжелательный разговор",
             "client_emotions": [],
             "operator_emotions": [],
             "evidence": [],
@@ -114,7 +112,7 @@ def build_client(archive: RecordingArchive | None = None) -> TestClient:
         resolved_calls=1,
         average_duration_seconds=180.0,
         attention_calls=1,
-        satisfaction={"satisfied": 1, "neutral": 0, "dissatisfied": 1},
+        satisfaction={"positive": 1, "neutral": 0, "negative": 1, "unknown": 0},
         resolution={"yes": 1, "partial": 0, "no": 1, "unknown": 0},
     )
     operators = [
@@ -123,7 +121,7 @@ def build_client(archive: RecordingArchive | None = None) -> TestClient:
             extension="11198",
             name="Оператор",
             total_calls=2,
-            satisfied_percent=50,
+            positive_percent=50,
             resolved_percent=50,
             attention_calls=1,
         )
@@ -140,7 +138,7 @@ def build_client(archive: RecordingArchive | None = None) -> TestClient:
             operator_extension="11198",
             operator_name="Оператор",
             summary="Вопрос решён.",
-            satisfaction="satisfied",
+            satisfaction="positive",
             question_resolved="yes",
         )
     ]
@@ -155,7 +153,7 @@ def build_client(archive: RecordingArchive | None = None) -> TestClient:
         sync_runs=InMemorySyncRunRepository(),
         archive=archive or FakeRecordingArchive(),
     )
-    return TestClient(create_app(lambda: service, clock=lambda: NOW))
+    return TestClient(create_app(lambda: service, clock=lambda: NOW, require_auth=False))
 
 
 def test_dashboard_summary_and_operator_endpoints() -> None:
@@ -170,12 +168,36 @@ def test_dashboard_summary_and_operator_endpoints() -> None:
         "resolved_calls": 1,
         "average_duration_seconds": 180.0,
         "attention_calls": 1,
-        "satisfaction": {"satisfied": 1, "neutral": 0, "dissatisfied": 1},
+        "satisfaction": {"positive": 1, "neutral": 0, "negative": 1, "unknown": 0},
+        "needs_review_calls": 0,
         "resolution": {"yes": 1, "partial": 0, "no": 1, "unknown": 0},
     }
     assert operators.json()[0]["operator_id"] == 14
     assert operators.json()[0]["operator_name"] == "Оператор"
     assert operators.json()[0]["resolved_percent"] == 50
+
+
+def test_review_and_unknown_category_filters_reach_dashboard(monkeypatch) -> None:
+    seen = []
+    original = InMemoryDashboardRepository.summary
+
+    async def capture(self, filters):
+        seen.append(filters)
+        return await original(self, filters)
+
+    monkeypatch.setattr(InMemoryDashboardRepository, "summary", capture)
+    response = build_client().get(
+        "/api/dashboard/summary",
+        params={
+            "needs_review": "true",
+            "satisfaction": "unknown",
+            "question_resolved": "unknown",
+        },
+    )
+    assert response.status_code == 200
+    assert seen[-1].needs_review is True
+    assert seen[-1].satisfaction == "unknown"
+    assert seen[-1].question_resolved == "unknown"
 
 
 def test_call_list_is_server_paginated_and_has_no_audio_fields() -> None:
@@ -311,3 +333,60 @@ def test_dashboard_events_send_idle_heartbeats(monkeypatch) -> None:
     assert response.status_code == 200
     assert response.text.count("event: dashboard-changed") == 1
     assert ": keep-alive\n\n" in response.text
+
+
+def test_report_versions_default_missing_and_invalid() -> None:
+    client = build_client()
+    payload = client.get(f"/api/calls/{CALL_ID}/report").json()
+    assert payload["report_versions"]["has_legacy"] is False
+    assert payload["report_versions"]["active_version"] == "current"
+    assert payload["report_versions"]["available_versions"] == ["current"]
+    for route in ("report", "report.pdf"):
+        assert client.get(f"/api/calls/{CALL_ID}/{route}?version=legacy").status_code == 404
+        assert client.get(f"/api/calls/{CALL_ID}/{route}?version=bad").status_code == 400
+
+
+def test_legacy_json_and_pdf_keep_original_content(monkeypatch) -> None:
+    from copy import deepcopy
+
+    legacy = deepcopy(REPORT_PAYLOAD)
+    legacy["schema_version"] = 1
+    legacy["generated_at"] = "2025-01-01T12:00:00+03:00"
+    legacy["analysis"] = {
+        "satisfaction": "positive",
+        "summary": "Старое резюме",
+        "key_points": ["Исторический пункт"],
+        "client_satisfaction": {"score_1_5": 4, "evidence": ["Спасибо"]},
+        "evidence": ["Исходные основания"],
+    }
+
+    async def load_legacy(self, recording_id):
+        return legacy if recording_id.value == CALL_ID else None
+
+    monkeypatch.setattr(FakeFinalReportRepository, "load_legacy_payload", load_legacy)
+    client = build_client()
+    for version in ("current", "legacy"):
+        response = client.get(f"/api/calls/{CALL_ID}/report?version={version}")
+        assert response.status_code == 200
+        payload = response.json()
+        versions = payload["report_versions"]
+        assert versions["has_legacy"] is True
+        assert versions["active_version"] == version
+        assert versions["available_versions"] == ["current", "legacy"]
+        assert versions["legacy_generated_at"] == legacy["generated_at"]
+        assert versions["current_generated_at"] == NOW.isoformat()
+        assert versions[f"{version}_pdf_url"].endswith(f"report.pdf?version={version}")
+        assert payload["download_pdf_url"] == versions[f"{version}_pdf_url"]
+    assert payload["analysis"] == legacy["analysis"]
+    assert payload["schema_version"] == 1
+    pdf = client.get(f"/api/calls/{CALL_ID}/report.pdf?version=legacy")
+    assert pdf.status_code == 200
+    assert pdf.content.startswith(b"%PDF")
+
+    async def load_pdf(self, recording_id, version="current"):
+        return b"%PDF-archived-original" if version == "legacy" else None
+
+    monkeypatch.setattr(FakeFinalReportRepository, "load_pdf", load_pdf)
+    assert client.get(f"/api/calls/{CALL_ID}/report.pdf?version=legacy").content == (
+        b"%PDF-archived-original"
+    )

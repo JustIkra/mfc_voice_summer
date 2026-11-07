@@ -51,6 +51,39 @@ services:
     - source: ./model-cache
       target: /models
       type: bind
+  auth-api:
+    build:
+      context: .
+      dockerfile: docker/web/Dockerfile.runtime
+      args:
+        APP_BASE_IMAGE: ${VOICE_APP_BASE_IMAGE:?Set the existing application runtime base image in .env}
+        SOURCE_REVISION: ${VOICE_SOURCE_REVISION:-unknown}
+      network: none
+    command: uvicorn auth.web:app --host 0.0.0.0 --port 8104
+    env_file:
+    - ${VOICE_AUTH_ENV_FILE:-.env.auth}
+    environment:
+      VOICE_AUTH_DB_PATH: /data/db/auth.sqlite3
+      VOICE_AUTH_ADMIN_USERNAME: ${VOICE_AUTH_ADMIN_USERNAME:-admin}
+      VOICE_AUTH_ADMIN_FORCE_CHANGE: ${VOICE_AUTH_ADMIN_FORCE_CHANGE:-no}
+      VOICE_AUTH_COOKIE_SECURE: 'yes'
+      VOICE_AUTH_SESSION_HOURS: ${VOICE_AUTH_SESSION_HOURS:-12}
+      VOICE_AUTH_PUBLIC_ORIGIN: ${VOICE_AUTH_PUBLIC_ORIGIN:?Set the external HTTPS origin in .env}
+    expose:
+    - '8104'
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8104/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    image: ${VOICE_AUTH_IMAGE:-${VOICE_WEB_IMAGE:?Set the tested existing web image identity in .env}}
+    pull_policy: never
+    restart: unless-stopped
+    volumes:
+    - source: ./.data
+      target: /data/db
+      type: bind
   audio-backfill:
     build:
       context: .
@@ -76,8 +109,8 @@ services:
       VOICE_GRANDSTREAM_PASSWORD: ${VOICE_GRANDSTREAM_PASSWORD:-}
       VOICE_GRANDSTREAM_QUEUE: ${VOICE_GRANDSTREAM_QUEUE:-6500}
       VOICE_GRANDSTREAM_QUEUE_NAME: ${VOICE_GRANDSTREAM_QUEUE_NAME:-Call_center}
-      VOICE_GRANDSTREAM_URL: ${VOICE_GRANDSTREAM_URL:-https://grandstream253.mfcl.mfclnr.ru/api}
-      VOICE_GRANDSTREAM_USER: ${VOICE_GRANDSTREAM_USER:-ranhigs}
+      VOICE_GRANDSTREAM_URL: ${VOICE_GRANDSTREAM_URL:?Set the private UCM API URL in .env}
+      VOICE_GRANDSTREAM_USER: ${VOICE_GRANDSTREAM_USER:?Set the private UCM API user in .env}
       VOICE_STAGING_DIR: /data/staging
     image: ${VOICE_AUDIO_BACKFILL_IMAGE:?Set the tested existing audio-backfill image
       identity in .env}
@@ -219,8 +252,9 @@ services:
       VOICE_GRANDSTREAM_PASSWORD: ${VOICE_GRANDSTREAM_PASSWORD:-}
       VOICE_GRANDSTREAM_QUEUE: ${VOICE_GRANDSTREAM_QUEUE:-6500}
       VOICE_GRANDSTREAM_QUEUE_NAME: ${VOICE_GRANDSTREAM_QUEUE_NAME:-Call_center}
-      VOICE_GRANDSTREAM_URL: ${VOICE_GRANDSTREAM_URL:-https://grandstream253.mfcl.mfclnr.ru/api}
-      VOICE_GRANDSTREAM_USER: ${VOICE_GRANDSTREAM_USER:-ranhigs}
+      VOICE_GRANDSTREAM_URL: ${VOICE_GRANDSTREAM_URL:?Set the private UCM API URL in .env}
+      VOICE_GRANDSTREAM_USER: ${VOICE_GRANDSTREAM_USER:?Set the private UCM API user in .env}
+      VOICE_RABBITMQ_PRIORITY_ENABLED: ${VOICE_RABBITMQ_PRIORITY_ENABLED:-no}
       VOICE_RABBITMQ_QUEUE: ${VOICE_RABBITMQ_QUEUE:-voice.recordings}
       VOICE_RABBITMQ_URL: amqp://guest:guest@rabbitmq/
       VOICE_STAGING_DIR: /data/staging
@@ -263,11 +297,11 @@ services:
       target: /etc/nginx/conf.d/default.conf
       type: bind
     - read_only: true
-      source: ./.certs/call-analytics.mfcl.mfclnr.ru.crt
+      source: ${VOICE_TLS_CERT_FILE:?Set the server certificate path in .env}
       target: /etc/nginx/tls/server.crt
       type: bind
     - read_only: true
-      source: ./.certs/call-analytics.mfcl.mfclnr.ru.key
+      source: ${VOICE_TLS_KEY_FILE:?Set the private TLS key path in .env}
       target: /etc/nginx/tls/server.key
       type: bind
     - read_only: true
@@ -380,16 +414,7 @@ services:
         SOURCE_REVISION: ${VOICE_SOURCE_REVISION:-unknown}
       network: none
     depends_on:
-      asr-api:
-        condition: service_healthy
-        required: true
-      diarization-api:
-        condition: service_healthy
-        required: true
-      emotion-api:
-        condition: service_healthy
-        required: true
-      rabbitmq:
+      auth-api:
         condition: service_healthy
         required: true
     env_file:
@@ -399,6 +424,8 @@ services:
       VOICE_ARCHIVE_DIR: /data/recordings
       VOICE_ARCHIVE_RESERVE_BYTES: ${VOICE_ARCHIVE_RESERVE_BYTES:-2147483648}
       VOICE_DB_PATH: /data/db/call-analytics.sqlite3
+      VOICE_AUTH_URL: http://auth-api:8104
+      VOICE_AUTH_REQUIRED: 'yes'
       VOICE_QWEN_BASE_URL: http://qwen-api:8000/v1
       VOICE_QWEN_MODEL: ${VOICE_QWEN_MODEL:-qwen3.8-27b}
       VOICE_QWEN_REPORT_MAX_TOKENS: ${VOICE_QWEN_REPORT_MAX_TOKENS:-16384}
@@ -454,6 +481,7 @@ services:
       VOICE_EMOTION_URL: http://emotion-api:8100
       VOICE_QWEN_BASE_URL: http://qwen-api:8000/v1
       VOICE_QWEN_MODEL: ${VOICE_QWEN_MODEL:-qwen3.8-27b}
+      VOICE_RABBITMQ_PRIORITY_ENABLED: ${VOICE_RABBITMQ_PRIORITY_ENABLED:-no}
       VOICE_RABBITMQ_QUEUE: ${VOICE_RABBITMQ_QUEUE:-voice.recordings}
       VOICE_RABBITMQ_URL: amqp://guest:guest@rabbitmq/
       VOICE_STAGING_DIR: /data/staging

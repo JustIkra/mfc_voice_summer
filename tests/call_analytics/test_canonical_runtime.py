@@ -37,3 +37,19 @@ def test_long_call_budget_and_fp8_cache_survive_container_recreation() -> None:
     for service in ["worker", "web"]:
         output = config["services"][service]["environment"]["VOICE_QWEN_REPORT_MAX_TOKENS"]
         assert output.endswith(":-16384}")
+
+
+def test_qwen_runtime_uses_current_fp8_model_and_served_alias() -> None:
+    from call_analytics.bootstrap import AppSettings
+
+    config = yaml.safe_load(Path("compose.yaml").read_text())
+    command = config["services"]["qwen-api"]["command"]
+    assert command[0] == "/models/qwen3.8-27b-fp8"
+    assert command[command.index("--served-model-name") + 1] == "${VOICE_QWEN_MODEL:-qwen3.8-27b}"
+    assert AppSettings().qwen_model == "qwen3.8-27b"
+    assert AppSettings().qwen_report_max_tokens == 16384
+    development = yaml.safe_load(Path("docker-compose.voice.yml").read_text())
+    local = development["services"]["qwen-api"]["command"]
+    assert local[local.index("--model") + 1] == "${VOICE_QWEN_MODEL_ID:-Qwen/Qwen3.8-27B-FP8}"
+    assert local[local.index("--served-model-name") + 1] == "${VOICE_QWEN_MODEL:-qwen3.8-27b}"
+    assert local[local.index("--kv-cache-dtype") + 1] == "fp8"

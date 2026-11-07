@@ -206,6 +206,20 @@ async def test_diarizer_maps_speaker_segments_without_collapsing_to_roles() -> N
     assert all(segment.role is SpeakerRole.UNKNOWN for segment in diarized.segments)
 
 
+async def test_diarizer_preserves_optional_regular_overlap_metadata() -> None:
+    async def fake_post_json(url: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
+        return {
+            "segments": [{"start": 0, "end": 3, "speaker": "SPEAKER_00"}],
+            "overlap_spans": [{"start": 1, "end": 2}],
+        }
+
+    diarizer = VoiceModelDiarizer("unused", FakeAudioStager(), post_json=fake_post_json)
+    transcript = Transcript(RID, "ru", (), "")
+    result = await diarizer.diarize(AudioBlob(b"x", "wav", ChannelLayout.MONO), transcript)
+    assert result.overlap_spans == (span(1, 2),)
+    assert result.segments[0].speaker == "SPEAKER_00"
+
+
 async def test_diarizer_maps_transport_connection_error() -> None:
     async def failing_post_json(url: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
         raise urllib.error.URLError("connection refused")

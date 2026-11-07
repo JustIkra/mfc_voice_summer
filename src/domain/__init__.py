@@ -25,12 +25,16 @@ from domain.recording import (
 )
 from domain.report import (
     CallReport,
-    ClientSatisfaction,
     EmotionalAssessment,
     QuestionResolution,
     Satisfaction,
 )
-from domain.report_document import FinalReportDocument, build_report_payload
+from domain.report_document import (
+    FinalReportDocument,
+    build_report_payload,
+    historical_emotional_assessment,
+    upgrade_report_payload,
+)
 from domain.transcript import TimeSpan, Transcript, TranscriptSegment, TranscriptWord
 
 __all__ = [
@@ -42,7 +46,6 @@ __all__ = [
     "CallerIdentity",
     "CallerNameSource",
     "ChannelLayout",
-    "ClientSatisfaction",
     "DialogueQuality",
     "DialogueUtterance",
     "DiarizedSegment",
@@ -71,4 +74,6 @@ __all__ = [
     "TranscriptSegment",
     "TranscriptWord",
     "build_report_payload",
+    "historical_emotional_assessment",
+    "upgrade_report_payload",
 ]

@@ -69,7 +69,35 @@ class DialogueAssembler:
             recording_id=transcript.recording_id,
             utterances=with_emotions,
             quality=self._quality(with_emotions),
+            asr_segments=transcript.segments,
+            overlap_spans=diarized.overlap_spans or self._overlap_spans(diarized.segments),
         )
+
+    def _overlap_spans(self, segments: tuple[DiarizedSegment, ...]) -> tuple[TimeSpan, ...]:
+        events: dict[timedelta, dict[str, int]] = {}
+        for segment in segments:
+            if segment.speaker is None or segment.span.end <= segment.span.start:
+                continue
+            for time, delta in ((segment.span.start, 1), (segment.span.end, -1)):
+                changes = events.setdefault(time, {})
+                changes[segment.speaker] = changes.get(segment.speaker, 0) + delta
+        active: dict[str, int] = {}
+        previous: timedelta | None = None
+        overlaps: list[TimeSpan] = []
+        for time, changes in sorted(events.items()):
+            if previous is not None and time > previous and len(active) > 1:
+                if overlaps and overlaps[-1].end == previous:
+                    overlaps[-1] = TimeSpan(overlaps[-1].start, time)
+                else:
+                    overlaps.append(TimeSpan(previous, time))
+            for speaker, delta in changes.items():
+                count = active.get(speaker, 0) + delta
+                if count:
+                    active[speaker] = count
+                else:
+                    active.pop(speaker, None)
+            previous = time
+        return tuple(overlaps)
 
     def _from_words(
         self, transcript: Transcript, diarized: DiarizedTranscript

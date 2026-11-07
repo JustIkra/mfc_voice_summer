@@ -68,7 +68,7 @@ async def run_demo(clock: Callable[[], datetime] = moscow_now) -> CallReport:
 def _format_report(report: CallReport) -> str:
     return (
         f"Запись: {report.recording_id.value}\n"
-        f"Удовлетворённость: {report.satisfaction.name}\n"
+        f"Эмоциональный окрас: {report.satisfaction.name}\n"
         f"Содержание: {report.summary}\n"
         f"Сгенерирован: {report.generated_at.isoformat()}"
     )

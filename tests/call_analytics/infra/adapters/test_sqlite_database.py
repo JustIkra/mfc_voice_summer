@@ -5,7 +5,7 @@ from pathlib import Path
 from call_analytics.infra.adapters.sqlite import SqliteDatabase
 
 
-def test_database_migration_creates_three_tables_and_indexes(tmp_path: Path) -> None:
+def test_database_migration_creates_hot_metadata_payload_tables_and_indexes(tmp_path: Path) -> None:
     database = SqliteDatabase(tmp_path / "calls.sqlite3")
 
     database.migrate()
@@ -23,11 +23,11 @@ def test_database_migration_creates_three_tables_and_indexes(tmp_path: Path) -> 
         foreign_keys = connection.execute("PRAGMA foreign_keys").fetchone()[0]
         user_version = connection.execute("PRAGMA user_version").fetchone()[0]
 
-    assert {"calls", "reports", "sync_runs"} <= tables
+    assert {"calls", "reports", "report_payloads", "sync_runs"} <= tables
     assert "idx_sync_runs_one_running" in indexes
     assert journal_mode == "wal"
     assert foreign_keys == 1
-    assert user_version == 1
+    assert user_version == 2
 
 
 def test_database_rejects_newer_unknown_schema(tmp_path: Path) -> None:
@@ -38,6 +38,6 @@ def test_database_rejects_newer_unknown_schema(tmp_path: Path) -> None:
     try:
         database.migrate()
     except RuntimeError as error:
-        assert str(error) == "SQLite schema version 99 is newer than supported version 1"
+        assert str(error) == "SQLite schema version 99 is newer than supported version 2"
     else:
         raise AssertionError("newer schema must be rejected")

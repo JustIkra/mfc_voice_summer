@@ -3,8 +3,10 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
+from functools import cached_property
 from pathlib import Path
 
+from auth.gateway import AuthVerifier, HttpAuthGateway
 from call_analytics.infra.adapters.archive import FilesystemRecordingArchive
 from call_analytics.infra.adapters.grandstream import GrandstreamClient
 from call_analytics.infra.adapters.model_api import (
@@ -32,6 +34,7 @@ from call_analytics.service import (
     ProcessingWorker,
     RecoveringRecordingSource,
 )
+from call_analytics.service.backfill import AudioBackfillService
 from call_analytics.service.ports import (
     ArtifactStore,
     CallRecordingSource,
@@ -51,6 +54,8 @@ MSK = timezone(timedelta(hours=3))
 @dataclass(frozen=True, slots=True)
 class AppSettings:
     db_path: Path = Path(".data/call-analytics.sqlite3")
+    auth_url: str = "http://127.0.0.1:8104"
+    auth_required: bool = True
     staging_dir: Path = Path(".staging")
     archive_dir: Path = Path("/data/recordings")
     archive_bitrate: str = "24k"
@@ -59,14 +64,15 @@ class AppSettings:
     diarization_url: str = "http://127.0.0.1:8102"
     emotion_url: str = "http://127.0.0.1:8103"
     qwen_base_url: str = "http://127.0.0.1:8000/v1"
-    qwen_model: str = "qwen3.6-35b"
+    qwen_model: str = "qwen3.8-27b"
     qwen_report_timeout_seconds: int = 600
-    qwen_report_max_tokens: int = 8192
+    qwen_report_max_tokens: int = 16384
     container_staging_dir: str = "/data/staging"
     rabbitmq_url: str | None = None
     rabbitmq_queue_name: str = "voice.recordings"
-    grandstream_url: str = "https://grandstream253.mfcl.mfclnr.ru/api"
-    grandstream_user: str = "ranhigs"
+    rabbitmq_priority_enabled: bool = False
+    grandstream_url: str = "https://ucm.example.invalid/api"
+    grandstream_user: str = "api-user"
     grandstream_password: str = ""
     grandstream_queue: str = "6500"
     grandstream_queue_name: str = "Call_center"
@@ -84,6 +90,8 @@ class AppSettings:
     def from_env(cls) -> AppSettings:
         return cls(
             db_path=Path(os.getenv("VOICE_DB_PATH", ".data/call-analytics.sqlite3")),
+            auth_url=os.getenv("VOICE_AUTH_URL", "http://127.0.0.1:8104"),
+            auth_required=_env_bool("VOICE_AUTH_REQUIRED", True),
             staging_dir=Path(os.getenv("VOICE_STAGING_DIR", ".staging")),
             archive_dir=Path(os.getenv("VOICE_ARCHIVE_DIR", "/data/recordings")),
             archive_bitrate=os.getenv("VOICE_ARCHIVE_BITRATE", "24k"),
@@ -95,20 +103,21 @@ class AppSettings:
             diarization_url=os.getenv("VOICE_DIARIZATION_URL", "http://127.0.0.1:8102"),
             emotion_url=os.getenv("VOICE_EMOTION_URL", "http://127.0.0.1:8103"),
             qwen_base_url=os.getenv("VOICE_QWEN_BASE_URL", "http://127.0.0.1:8000/v1"),
-            qwen_model=os.getenv("VOICE_QWEN_MODEL", "qwen3.6-35b"),
+            qwen_model=os.getenv("VOICE_QWEN_MODEL", "qwen3.8-27b"),
             qwen_report_timeout_seconds=int(os.getenv("VOICE_QWEN_REPORT_TIMEOUT_SECONDS", "600")),
-            qwen_report_max_tokens=int(os.getenv("VOICE_QWEN_REPORT_MAX_TOKENS", "8192")),
+            qwen_report_max_tokens=int(os.getenv("VOICE_QWEN_REPORT_MAX_TOKENS", "16384")),
             container_staging_dir=os.getenv(
                 "VOICE_CONTAINER_STAGING_DIR",
                 "/data/staging",
             ),
             rabbitmq_url=os.getenv("VOICE_RABBITMQ_URL") or None,
             rabbitmq_queue_name=os.getenv("VOICE_RABBITMQ_QUEUE", "voice.recordings"),
+            rabbitmq_priority_enabled=_env_bool("VOICE_RABBITMQ_PRIORITY_ENABLED", False),
             grandstream_url=os.getenv(
                 "VOICE_GRANDSTREAM_URL",
-                "https://grandstream253.mfcl.mfclnr.ru/api",
+                "https://ucm.example.invalid/api",
             ),
-            grandstream_user=os.getenv("VOICE_GRANDSTREAM_USER", "ranhigs"),
+            grandstream_user=os.getenv("VOICE_GRANDSTREAM_USER", "api-user"),
             grandstream_password=os.getenv("VOICE_GRANDSTREAM_PASSWORD", ""),
             grandstream_queue=os.getenv("VOICE_GRANDSTREAM_QUEUE", "6500"),
             grandstream_queue_name=os.getenv(
@@ -158,127 +167,262 @@ class Application:
     sync: GrandstreamSyncService
 
 
-def build_application(settings: AppSettings | None = None) -> Application:
-    settings = settings or AppSettings.from_env()
-    database = SqliteDatabase(settings.db_path)
-    database.migrate()
-    calls = SqliteCallRepository(database)
-    final_reports = SqliteFinalReportRepository(database)
-    dashboard_repository = SqliteDashboardRepository(database)
-    sync_runs = SqliteSyncRunRepository(database)
-    recording_workspace = FilesystemRecordingWorkspace(
-        settings.staging_dir,
-        settings.container_staging_dir,
-    )
-    recording_archive = FilesystemRecordingArchive(
-        settings.archive_dir,
-        bitrate=settings.archive_bitrate,
-        reserve_bytes=settings.archive_reserve_bytes,
-    )
-    queue = RabbitMQProcessingQueue(
-        settings.rabbitmq_url or "amqp://guest:guest@localhost/",
-        queue_name=settings.rabbitmq_queue_name,
-    )
-    audio_stager = MountedDirectoryAudioStager(
-        host_directory=settings.staging_dir,
-        model_directory=settings.container_staging_dir,
-    )
-    gateway = GrandstreamClient(
-        base_url=settings.grandstream_url,
-        username=settings.grandstream_user,
-        password=settings.grandstream_password,
-        queue_extension=settings.grandstream_queue,
-        queue_name=settings.grandstream_queue_name,
-        ca_file=settings.grandstream_ca_file,
-        api_timeout_seconds=settings.grandstream_api_timeout_seconds,
-        download_timeout_seconds=settings.grandstream_download_timeout_seconds,
-    )
-    recording_source = RecoveringRecordingSource(
-        primary=recording_workspace,
-        workspace=recording_workspace,
-        calls=calls,
-        gateway=gateway,
-    )
-    pipeline = CallProcessingService(
-        source=recording_source,
-        transcriber=VoiceModelTranscriber(
-            base_url=settings.asr_url,
-            audio_stager=audio_stager,
-        ),
-        diarizer=VoiceModelDiarizer(
-            base_url=settings.diarization_url,
-            audio_stager=audio_stager,
-        ),
-        emotion_recognizer=VoiceModelEmotionRecognizer(
-            base_url=settings.emotion_url,
-            audio_stager=audio_stager,
-        ),
-        report_generator=QwenReportGenerator(
-            base_url=settings.qwen_base_url,
-            model=settings.qwen_model,
+@dataclass(frozen=True, slots=True)
+class WebApplication:
+    settings: AppSettings
+    dashboard: DashboardService
+    auth_verifier: AuthVerifier
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerApplication:
+    settings: AppSettings
+    source: CallRecordingSource
+    jobs: JobRepository
+    artifacts: ArtifactStore
+    calls: CallRepository
+    final_reports: FinalReportRepository
+    recording_workspace: RecordingWorkspace
+    queue: ProcessingQueue
+    pipeline: CallProcessingService
+    workspace: PipelineWorkspace
+    worker: ProcessingWorker
+
+
+@dataclass(frozen=True, slots=True)
+class SyncApplication:
+    settings: AppSettings
+    sync: GrandstreamSyncService
+    queue: ProcessingQueue
+
+
+@dataclass(frozen=True, slots=True)
+class BackfillApplication:
+    settings: AppSettings
+    sync: AudioBackfillService
+    dashboard: DashboardService
+
+
+class ApplicationFactory:
+    def __init__(self, settings: AppSettings | None = None) -> None:
+        self.settings = settings or AppSettings.from_env()
+
+    @cached_property
+    def database(self) -> SqliteDatabase:
+        database = SqliteDatabase(self.settings.db_path)
+        database.migrate()
+        return database
+
+    @cached_property
+    def calls(self) -> SqliteCallRepository:
+        return SqliteCallRepository(self.database)
+
+    @cached_property
+    def final_reports(self) -> SqliteFinalReportRepository:
+        return SqliteFinalReportRepository(self.database)
+
+    @cached_property
+    def dashboard_repository(self) -> SqliteDashboardRepository:
+        return SqliteDashboardRepository(self.database)
+
+    @cached_property
+    def sync_runs(self) -> SqliteSyncRunRepository:
+        return SqliteSyncRunRepository(self.database)
+
+    @cached_property
+    def recording_workspace(self) -> FilesystemRecordingWorkspace:
+        return FilesystemRecordingWorkspace(
+            self.settings.staging_dir, self.settings.container_staging_dir
+        )
+
+    @cached_property
+    def recording_archive(self) -> FilesystemRecordingArchive:
+        return FilesystemRecordingArchive(
+            self.settings.archive_dir,
+            bitrate=self.settings.archive_bitrate,
+            reserve_bytes=self.settings.archive_reserve_bytes,
+        )
+
+    @cached_property
+    def queue(self) -> RabbitMQProcessingQueue:
+        return RabbitMQProcessingQueue(
+            self.settings.rabbitmq_url or "amqp://guest:guest@localhost/",
+            queue_name=self.settings.rabbitmq_queue_name,
+            priority_enabled=self.settings.rabbitmq_priority_enabled,
+        )
+
+    @cached_property
+    def gateway(self) -> GrandstreamClient:
+        settings = self.settings
+        return GrandstreamClient(
+            base_url=settings.grandstream_url,
+            username=settings.grandstream_user,
+            password=settings.grandstream_password,
+            queue_extension=settings.grandstream_queue,
+            queue_name=settings.grandstream_queue_name,
+            ca_file=settings.grandstream_ca_file,
+            api_timeout_seconds=settings.grandstream_api_timeout_seconds,
+            download_timeout_seconds=settings.grandstream_download_timeout_seconds,
+        )
+
+    @cached_property
+    def dashboard(self) -> DashboardService:
+        return DashboardService(
+            dashboard=self.dashboard_repository,
+            reports=self.final_reports,
+            sync_runs=self.sync_runs,
+            archive=self.recording_archive,
+        )
+
+    @cached_property
+    def auth_verifier(self) -> HttpAuthGateway:
+        return HttpAuthGateway(self.settings.auth_url)
+
+    @cached_property
+    def _web(self) -> WebApplication:
+        return WebApplication(self.settings, self.dashboard, self.auth_verifier)
+
+    def web(self) -> WebApplication:
+        return self._web
+
+    @cached_property
+    def _worker(self) -> WorkerApplication:
+        settings = self.settings
+        source = RecoveringRecordingSource(
+            primary=self.recording_workspace,
+            workspace=self.recording_workspace,
+            calls=self.calls,
+            gateway=self.gateway,
+        )
+        stager = MountedDirectoryAudioStager(
+            host_directory=settings.staging_dir, model_directory=settings.container_staging_dir
+        )
+        pipeline = CallProcessingService(
+            source=source,
+            transcriber=VoiceModelTranscriber(base_url=settings.asr_url, audio_stager=stager),
+            diarizer=VoiceModelDiarizer(base_url=settings.diarization_url, audio_stager=stager),
+            emotion_recognizer=VoiceModelEmotionRecognizer(
+                base_url=settings.emotion_url, audio_stager=stager
+            ),
+            report_generator=QwenReportGenerator(
+                base_url=settings.qwen_base_url,
+                model=settings.qwen_model,
+                clock=lambda: datetime.now(MSK),
+                assembler=DialogueAssembler(),
+                timeout_seconds=settings.qwen_report_timeout_seconds,
+                max_tokens=settings.qwen_report_max_tokens,
+            ),
+            jobs=self.calls,
+            artifacts=self.recording_workspace,
+            calls=self.calls,
+            final_reports=self.final_reports,
+            workspace=self.recording_workspace,
             clock=lambda: datetime.now(MSK),
-            assembler=DialogueAssembler(),
-            timeout_seconds=settings.qwen_report_timeout_seconds,
-            max_tokens=settings.qwen_report_max_tokens,
-        ),
-        jobs=calls,
-        artifacts=recording_workspace,
-        calls=calls,
-        final_reports=final_reports,
-        workspace=recording_workspace,
-        clock=lambda: datetime.now(MSK),
-    )
-    workspace = PipelineWorkspace(
-        source=recording_workspace,
-        jobs=calls,
-        artifacts=recording_workspace,
-        queue=queue,
-        pipeline=pipeline,
-        clock=lambda: datetime.now(MSK),
-    )
-    worker = ProcessingWorker(
-        queue=queue,
-        pipeline=pipeline,
-        jobs=calls,
-        requeue_failed=False,
-        workspace=recording_workspace,
-        processing_timeout_seconds=settings.worker_processing_timeout_seconds,
-        max_stage_attempts=settings.worker_max_stage_attempts,
-    )
-    sync = GrandstreamSyncService(
-        gateway=gateway,
-        workspace=recording_workspace,
-        archive=recording_archive,
-        calls=calls,
-        jobs=calls,
-        sync_runs=sync_runs,
-        queue=queue,
-        queue_extension=settings.grandstream_queue,
-    )
-    dashboard = DashboardService(
-        dashboard=dashboard_repository,
-        reports=final_reports,
-        sync_runs=sync_runs,
-        archive=recording_archive,
-    )
-    return Application(
-        settings=settings,
-        source=recording_source,
-        jobs=calls,
-        artifacts=recording_workspace,
-        calls=calls,
-        final_reports=final_reports,
-        dashboard_repository=dashboard_repository,
-        sync_runs=sync_runs,
-        recording_workspace=recording_workspace,
-        recording_archive=recording_archive,
-        queue=queue,
-        pipeline=pipeline,
-        workspace=workspace,
-        worker=worker,
-        dashboard=dashboard,
-        sync=sync,
-    )
+        )
+        workspace = PipelineWorkspace(
+            source=self.recording_workspace,
+            jobs=self.calls,
+            artifacts=self.recording_workspace,
+            queue=self.queue,
+            pipeline=pipeline,
+            clock=lambda: datetime.now(MSK),
+        )
+        worker = ProcessingWorker(
+            queue=self.queue,
+            pipeline=pipeline,
+            jobs=self.calls,
+            requeue_failed=False,
+            workspace=self.recording_workspace,
+            processing_timeout_seconds=settings.worker_processing_timeout_seconds,
+            max_stage_attempts=settings.worker_max_stage_attempts,
+        )
+        return WorkerApplication(
+            settings,
+            source,
+            self.calls,
+            self.recording_workspace,
+            self.calls,
+            self.final_reports,
+            self.recording_workspace,
+            self.queue,
+            pipeline,
+            workspace,
+            worker,
+        )
+
+    def worker(self) -> WorkerApplication:
+        return self._worker
+
+    @cached_property
+    def _sync(self) -> SyncApplication:
+        sync = GrandstreamSyncService(
+            gateway=self.gateway,
+            workspace=self.recording_workspace,
+            archive=self.recording_archive,
+            calls=self.calls,
+            jobs=self.calls,
+            sync_runs=self.sync_runs,
+            queue=self.queue,
+            queue_extension=self.settings.grandstream_queue,
+        )
+        return SyncApplication(self.settings, sync, self.queue)
+
+    def sync(self) -> SyncApplication:
+        return self._sync
+
+    @cached_property
+    def _backfill(self) -> BackfillApplication:
+        return BackfillApplication(
+            self.settings,
+            AudioBackfillService(
+                self.gateway, self.recording_workspace, self.recording_archive, self.calls
+            ),
+            self.dashboard,
+        )
+
+    def backfill(self) -> BackfillApplication:
+        return self._backfill
+
+    def all(self) -> Application:
+        worker = self.worker()
+        return Application(
+            self.settings,
+            worker.source,
+            worker.jobs,
+            worker.artifacts,
+            self.calls,
+            self.final_reports,
+            self.dashboard_repository,
+            self.sync_runs,
+            self.recording_workspace,
+            self.recording_archive,
+            self.queue,
+            worker.pipeline,
+            worker.workspace,
+            worker.worker,
+            self.dashboard,
+            self.sync().sync,
+        )
+
+
+def build_web_application(settings: AppSettings | None = None) -> WebApplication:
+    return ApplicationFactory(settings).web()
+
+
+def build_worker_application(settings: AppSettings | None = None) -> WorkerApplication:
+    return ApplicationFactory(settings).worker()
+
+
+def build_sync_application(settings: AppSettings | None = None) -> SyncApplication:
+    return ApplicationFactory(settings).sync()
+
+
+def build_backfill_application(settings: AppSettings | None = None) -> BackfillApplication:
+    return ApplicationFactory(settings).backfill()
+
+
+def build_application(settings: AppSettings | None = None) -> Application:
+    return ApplicationFactory(settings).all()
 
 
 def _parse_time(value: str) -> time:
@@ -307,4 +451,18 @@ def _positive_int(name: str, default: int) -> int:
     return value
 
 
-__all__ = ["MSK", "AppSettings", "Application", "build_application"]
+__all__ = [
+    "MSK",
+    "AppSettings",
+    "Application",
+    "ApplicationFactory",
+    "BackfillApplication",
+    "SyncApplication",
+    "WebApplication",
+    "WorkerApplication",
+    "build_application",
+    "build_backfill_application",
+    "build_sync_application",
+    "build_web_application",
+    "build_worker_application",
+]

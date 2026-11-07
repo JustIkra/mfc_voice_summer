@@ -25,7 +25,6 @@ from domain import (
     EmotionAnalysis,
     FinalReportDocument,
     RecordingId,
-    Satisfaction,
     Transcript,
 )
 
@@ -43,7 +42,6 @@ def test_final_report_document_keeps_every_final_input() -> None:
     )
     report = CallReport(
         recording_id=RID,
-        satisfaction=Satisfaction.NEUTRAL,
         summary="summary",
         key_points=(),
         generated_at=NOW,
@@ -103,9 +101,9 @@ def test_dashboard_request_and_summary_shapes_are_stable() -> None:
         resolved_calls=1,
         average_duration_seconds=91.5,
         attention_calls=1,
-        satisfaction={"satisfied": 1, "neutral": 1, "dissatisfied": 0},
+        satisfaction={"positive": 1, "neutral": 1, "negative": 0, "unknown": 0},
     )
 
     assert request.page == 1
     assert request.page_size == 50
-    assert summary.satisfaction["satisfied"] == 1
+    assert summary.satisfaction["positive"] == 1

@@ -43,9 +43,11 @@ MSK = timezone(timedelta(hours=3))
 class MemoryQueue(ProcessingQueue):
     def __init__(self) -> None:
         self.published: list[RecordingId] = []
+        self.dates: list[datetime | None] = []
 
-    async def publish(self, recording_id: RecordingId) -> None:
+    async def publish(self, recording_id: RecordingId, *, started_at=None) -> None:
         self.published.append(recording_id)
+        self.dates.append(started_at)
 
     async def get(self) -> ProcessingMessage | None:
         return None
@@ -148,6 +150,7 @@ async def test_enqueue_recording_creates_job_and_publishes_message() -> None:
     assert job.id == "call-001"
     assert job.status.value == "pending"
     assert [item.value for item in queue.published] == ["call-001"]
+    assert queue.dates == [datetime(2026, 6, 25, 8, 30, tzinfo=MSK)]
 
 
 async def test_enqueue_recording_rejects_unknown_recording() -> None:
@@ -227,6 +230,7 @@ async def test_retry_job_publishes_message_for_worker() -> None:
 
     assert job.status.value == "pending"
     assert [item.value for item in queue.published] == ["call-001", "call-001"]
+    assert queue.dates == [datetime(2026, 6, 25, 8, 30, tzinfo=MSK)] * 2
 
 
 async def test_requeue_pending_job_publishes_another_message() -> None:
@@ -237,6 +241,7 @@ async def test_requeue_pending_job_publishes_another_message() -> None:
 
     assert job.status is JobStatus.PENDING
     assert [item.value for item in queue.published] == ["call-001", "call-001"]
+    assert queue.dates == [datetime(2026, 6, 25, 8, 30, tzinfo=MSK)] * 2
 
 
 async def test_cancel_pending_job_and_enqueue_again() -> None:

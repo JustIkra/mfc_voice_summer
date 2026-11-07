@@ -58,7 +58,7 @@ services:
       VOICE_RABBITMQ_QUEUE: ${VOICE_RABBITMQ_QUEUE:-voice.recordings}
       VOICE_CONTAINER_STAGING_DIR: /data/staging
       VOICE_QWEN_BASE_URL: ${VOICE_QWEN_BASE_URL:-http://host.docker.internal:8000/v1}
-      VOICE_QWEN_MODEL: ${VOICE_QWEN_MODEL:-qwen3.6-35b}
+      VOICE_QWEN_MODEL: ${VOICE_QWEN_MODEL:-qwen3.8-27b}
       VOICE_WORKER_IDLE_SLEEP_SECONDS: ${VOICE_WORKER_IDLE_SLEEP_SECONDS:-1}
       VOICE_WORKER_WATCHDOG_INTERVAL_SECONDS: ${VOICE_WORKER_WATCHDOG_INTERVAL_SECONDS:-60}
       VOICE_WORKER_STALE_AFTER_SECONDS: ${VOICE_WORKER_STALE_AFTER_SECONDS:-1800}
@@ -94,8 +94,8 @@ services:
       VOICE_CONTAINER_STAGING_DIR: /data/staging
       VOICE_RABBITMQ_URL: amqp://guest:guest@rabbitmq/
       VOICE_RABBITMQ_QUEUE: ${VOICE_RABBITMQ_QUEUE:-voice.recordings}
-      VOICE_GRANDSTREAM_URL: ${VOICE_GRANDSTREAM_URL:-https://grandstream253.mfcl.mfclnr.ru/api}
-      VOICE_GRANDSTREAM_USER: ${VOICE_GRANDSTREAM_USER:-ranhigs}
+      VOICE_GRANDSTREAM_URL: ${VOICE_GRANDSTREAM_URL:-https://ucm.example.invalid/api}
+      VOICE_GRANDSTREAM_USER: ${VOICE_GRANDSTREAM_USER:-api-user}
       VOICE_GRANDSTREAM_PASSWORD: ${VOICE_GRANDSTREAM_PASSWORD:-}
       VOICE_GRANDSTREAM_QUEUE: ${VOICE_GRANDSTREAM_QUEUE:-6500}
       VOICE_GRANDSTREAM_QUEUE_NAME: ${VOICE_GRANDSTREAM_QUEUE_NAME:-Call_center}
@@ -130,8 +130,8 @@ services:
       VOICE_DB_PATH: /data/db/call-analytics.sqlite3
       VOICE_STAGING_DIR: /data/staging
       VOICE_CONTAINER_STAGING_DIR: /data/staging
-      VOICE_GRANDSTREAM_URL: ${VOICE_GRANDSTREAM_URL:-https://grandstream253.mfcl.mfclnr.ru/api}
-      VOICE_GRANDSTREAM_USER: ${VOICE_GRANDSTREAM_USER:-ranhigs}
+      VOICE_GRANDSTREAM_URL: ${VOICE_GRANDSTREAM_URL:-https://ucm.example.invalid/api}
+      VOICE_GRANDSTREAM_USER: ${VOICE_GRANDSTREAM_USER:-api-user}
       VOICE_GRANDSTREAM_PASSWORD: ${VOICE_GRANDSTREAM_PASSWORD:-}
       VOICE_GRANDSTREAM_QUEUE: ${VOICE_GRANDSTREAM_QUEUE:-6500}
       VOICE_GRANDSTREAM_QUEUE_NAME: ${VOICE_GRANDSTREAM_QUEUE_NAME:-Call_center}
@@ -162,7 +162,7 @@ services:
       HUGGINGFACE_HUB_CACHE: /models/huggingface/hub
       HF_HUB_ENABLE_HF_TRANSFER: "0"
       HF_HUB_DISABLE_XET: "1"
-      NVIDIA_VISIBLE_DEVICES: "${QWEN_NVIDIA_VISIBLE_DEVICES:-0,1}"
+      NVIDIA_VISIBLE_DEVICES: "${QWEN_NVIDIA_VISIBLE_DEVICES:-0}"
       NCCL_P2P_DISABLE: "1"
       VLLM_LOGGING_LEVEL: ${VOICE_QWEN_LOGGING_LEVEL:-INFO}
     volumes:
@@ -171,18 +171,21 @@ services:
       - "8000"
     command:
       - --model
-      - ${VOICE_QWEN_MODEL_ID:-cyankiwi/Qwen3.6-35B-A3B-AWQ-4bit}
+      - ${VOICE_QWEN_MODEL_ID:-Qwen/Qwen3.8-27B-FP8}
       - --served-model-name
-      - ${VOICE_QWEN_MODEL:-qwen3.6-35b}
+      - ${VOICE_QWEN_MODEL:-qwen3.8-27b}
       - --tensor-parallel-size
-      - "${VOICE_QWEN_TENSOR_PARALLEL_SIZE:-2}"
+      - "${VOICE_QWEN_TENSOR_PARALLEL_SIZE:-1}"
       - --gpu-memory-utilization
-      - "${VOICE_QWEN_GPU_MEMORY_UTILIZATION:-0.76}"
+      - "${VOICE_QWEN_GPU_MEMORY_UTILIZATION:-0.80}"
       - --max-model-len
       - "${VOICE_QWEN_MAX_MODEL_LEN:-131072}"
       - --dtype
       - auto
-      - --trust-remote-code
+      - --kv-cache-dtype
+      - fp8
+      - --calculate-kv-scales
+      - --language-model-only
       - --reasoning-parser
       - qwen3
     healthcheck:
@@ -196,7 +199,7 @@ services:
         reservations:
           devices:
             - driver: nvidia
-              device_ids: ["0", "1"]
+              device_ids: ["0"]
               capabilities: [gpu]
 
   rabbitmq:

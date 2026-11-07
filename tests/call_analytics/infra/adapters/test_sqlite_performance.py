@@ -44,16 +44,28 @@ def test_dashboard_first_page_under_target_with_100k_rows(tmp_path: Path) -> Non
             """
             EXPLAIN QUERY PLAN
             SELECT COUNT(*)
-            FROM calls c JOIN reports r ON r.call_id = c.call_id
-            WHERE c.status = 'done' AND c.started_at >= ? AND c.started_at <= ?
+            FROM reports r
+            WHERE r.status = 'done' AND r.started_at >= ? AND r.started_at <= ?
             """,
             (filters.date_from.isoformat(), filters.date_to.isoformat()),
         ).fetchall()
-    assert any("idx_calls_status" in str(row[3]) for row in plan)
+    assert any("COVERING INDEX idx_reports_dashboard_date" in str(row[3]) for row in plan)
 
 
 def _seed(database: SqliteDatabase, count: int) -> None:
-    payload = compress_payload({"schema_version": 1, "analysis": {"summary": "ok"}})
+    payload = compress_payload(
+        {
+            "schema_version": 2,
+            "analysis": {
+                "summary": "ok",
+                "satisfaction": "positive",
+                "emotional_assessment": {"value": "positive", "confidence": 0.9},
+                "question_resolved": {"value": "yes", "confidence": 0.9},
+                "overall_confidence": 0.9,
+                "needs_review": False,
+            },
+        }
+    )
     started_at = STARTED_AT.isoformat()
     with database.connect() as connection:
         connection.executemany(
@@ -82,9 +94,12 @@ def _seed(database: SqliteDatabase, count: int) -> None:
             """
             INSERT INTO reports (
                 call_id, schema_version, satisfaction, question_resolved,
-                client_satisfaction_score, summary, attention_required,
-                generated_at, payload_codec, payload_compressed
-            ) VALUES (?, 1, 'satisfied', 'yes', 5, 'ok', 0, ?, 'zlib', ?)
+                resolution_confidence, emotional_confidence, summary, generated_at
+            ) VALUES (?, 2, 'positive', 'yes', .9, .9, 'ok', ?)
             """,
-            ((f"cdr:{index:06d}", started_at, payload) for index in range(count)),
+            ((f"cdr:{index:06d}", started_at) for index in range(count)),
+        )
+        connection.executemany(
+            "INSERT INTO report_payloads VALUES(?,'zlib',?)",
+            ((f"cdr:{index:06d}", payload) for index in range(count)),
         )

@@ -19,6 +19,7 @@ from domain import (
     CallReport,
     ChannelLayout,
     DiarizedTranscript,
+    EmotionalAssessment,
     EmotionAnalysis,
     FinalReportDocument,
     JobStatus,
@@ -26,7 +27,6 @@ from domain import (
     QuestionResolution,
     QueueIdentity,
     RecordingId,
-    Satisfaction,
     SourceRecordingIdentity,
     Transcript,
 )
@@ -62,7 +62,9 @@ def _recording() -> CallRecording:
 def _document(recording: CallRecording) -> FinalReportDocument:
     report = CallReport(
         recording_id=recording.id,
-        satisfaction=Satisfaction.SATISFIED,
+        emotional_assessment=EmotionalAssessment(
+            overall="Доброжелательный диалог", value="positive", confidence=0.9
+        ),
         summary="Вопрос решён.",
         key_points=(),
         generated_at=NOW,
@@ -142,3 +144,116 @@ async def test_finalize_rolls_back_report_when_status_update_fails(tmp_path: Pat
     stored_job = await calls.get(recording.id.value)
     assert stored_job is not None
     assert stored_job.status is JobStatus.PENDING
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "memory"])
+async def test_reprocessing_keeps_first_payload(tmp_path: Path, backend: str) -> None:
+    from dataclasses import replace
+
+    from call_analytics.infra.adapters.in_memory.repositories import InMemoryFinalReportRepository
+
+    database = _database(tmp_path)
+    recording = _recording()
+    await SqliteCallRepository(database).register(
+        recording, CallProcessingJob.create(RID.value, RID, NOW)
+    )
+    reports = (
+        SqliteFinalReportRepository(database)
+        if backend == "sqlite"
+        else InMemoryFinalReportRepository()
+    )
+    document = _document(recording)
+    job = _completed_job(recording)
+    await reports.finalize(job, document)
+    assert await reports.load_legacy_payload(RID) is None
+    for index in (1, 2):
+        await reports.finalize(
+            job,
+            replace(
+                document,
+                report=replace(
+                    document.report,
+                    summary=f"Новый {index}",
+                    generated_at=NOW + timedelta(days=index),
+                ),
+            ),
+        )
+    legacy = await reports.load_legacy_payload(RID)
+    assert legacy["analysis"]["summary"] == "Вопрос решён."
+    assert legacy["generated_at"] == NOW.isoformat()
+    assert (await reports.load_payload(RID))["analysis"]["summary"] == "Новый 2"
+
+
+@pytest.mark.parametrize("pdf", [None, b"%PDF-original"])
+async def test_migration_archives_original_schema_one(tmp_path: Path, pdf: bytes | None) -> None:
+    from call_analytics.infra.adapters.sqlite.database import _MIGRATION_1
+    from call_analytics.infra.adapters.sqlite.serialization import compress_payload
+
+    database = SqliteDatabase(tmp_path / "historical.sqlite3")
+    with database.connect() as connection:
+        connection.executescript(_MIGRATION_1)
+        connection.execute("PRAGMA user_version = 1")
+        if pdf is not None:
+            connection.execute("ALTER TABLE reports ADD COLUMN pdf_bytes BLOB")
+    await SqliteCallRepository(database).register(
+        _recording(), CallProcessingJob.create(RID.value, RID, NOW)
+    )
+    original = {
+        "schema_version": 1,
+        "generated_at": NOW.isoformat(),
+        "analysis": {
+            "satisfaction": "positive",
+            "summary": "Исходный",
+            "client_satisfaction": {"score_1_5": 4, "evidence": ["Спасибо"]},
+        },
+    }
+    with database.connect() as connection:
+        connection.execute(
+            "INSERT INTO reports (call_id,schema_version,satisfaction,question_resolved,"
+            "client_satisfaction_score,summary,attention_required,generated_at,payload_codec,"
+            "payload_compressed) VALUES (?,1,'positive','yes',4,'Исходный',0,?,'zlib',?)",
+            (RID.value, NOW.isoformat(), compress_payload(original)),
+        )
+        if pdf is not None:
+            connection.execute("UPDATE reports SET pdf_bytes=?", (pdf,))
+    database.migrate()
+    database.migrate()
+    reports = SqliteFinalReportRepository(database)
+    assert await reports.load_legacy_payload(RID) == original
+    assert await reports.load_pdf(RID, "legacy") == pdf
+    await reports.finalize(_completed_job(_recording()), _document(_recording()))
+    assert await reports.load_legacy_payload(RID) == original
+
+
+async def test_failed_reprocessing_rolls_back_archive(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    database = _database(tmp_path)
+    reports = SqliteFinalReportRepository(database)
+    recording = _recording()
+    await SqliteCallRepository(database).register(
+        recording, CallProcessingJob.create(RID.value, RID, NOW)
+    )
+    document = _document(recording)
+    await reports.finalize(_completed_job(recording), document)
+    with database.connect() as connection:
+        connection.executescript("""
+            CREATE TRIGGER reject_reprocessing BEFORE UPDATE OF status ON calls
+            BEGIN SELECT RAISE(ABORT, 'reprocessing rejected'); END;
+        """)
+    with pytest.raises(sqlite3.IntegrityError, match="reprocessing rejected"):
+        await reports.finalize(
+            _completed_job(recording),
+            replace(document, report=replace(document.report, summary="Не сохранять")),
+        )
+    assert await reports.load_legacy_payload(RID) is None
+    assert (await reports.load_payload(RID))["analysis"]["summary"] == "Вопрос решён."
+
+
+async def test_existing_schema_two_gets_history_on_startup(tmp_path: Path) -> None:
+    database = _database(tmp_path)
+    with database.connect() as connection:
+        connection.execute("DROP TABLE report_history")
+    database.migrate()
+    reports = SqliteFinalReportRepository(database)
+    assert await reports.load_legacy_payload(RID) is None

@@ -14,7 +14,6 @@ from domain import (
     CallRecording,
     CallReport,
     ChannelLayout,
-    ClientSatisfaction,
     DiarizedSegment,
     DiarizedTranscript,
     EmotionalAssessment,
@@ -22,13 +21,13 @@ from domain import (
     EmotionLabel,
     QuestionResolution,
     RecordingId,
-    Satisfaction,
     SegmentEmotion,
     SpeakerRole,
     TimeSpan,
     Transcript,
     TranscriptSegment,
     TranscriptWord,
+    historical_emotional_assessment,
 )
 
 
@@ -98,6 +97,7 @@ class LocalArtifactStore(ArtifactStore):
             {
                 "recording_id": diarized.recording_id.value,
                 "segments": [self._diarized_segment_to_json(item) for item in diarized.segments],
+                "overlap_spans": [self._span_to_json(item) for item in diarized.overlap_spans],
             },
         )
 
@@ -110,6 +110,9 @@ class LocalArtifactStore(ArtifactStore):
         return DiarizedTranscript(
             recording_id=recording_id,
             segments=tuple(self._diarized_segment_from_json(item) for item in payload["segments"]),
+            overlap_spans=tuple(
+                self._span_from_json(item) for item in payload.get("overlap_spans", ())
+            ),
         )
 
     async def save_emotion(self, emotion: EmotionAnalysis) -> None:
@@ -257,7 +260,12 @@ class LocalArtifactStore(ArtifactStore):
     def _report_to_json(self, report: CallReport) -> dict[str, Any]:
         return {
             "recording_id": report.recording_id.value,
-            "satisfaction": report.satisfaction.name,
+            "schema_version": 2,
+            "satisfaction": report.satisfaction.value,
+            "overall_confidence": report.overall_confidence,
+            "needs_review": report.needs_review,
+            "caller_name": report.caller_name,
+            "caller_name_confidence": report.caller_name_confidence,
             "summary": report.summary,
             "key_points": list(report.key_points),
             "generated_at": report.generated_at.isoformat(),
@@ -268,13 +276,9 @@ class LocalArtifactStore(ArtifactStore):
                 "confidence": report.question_resolved.confidence,
                 "evidence": list(report.question_resolved.evidence),
             },
-            "client_satisfaction": {
-                "value": report.client_satisfaction.value,
-                "score_1_5": report.client_satisfaction.score_1_5,
-                "confidence": report.client_satisfaction.confidence,
-                "evidence": list(report.client_satisfaction.evidence),
-            },
             "emotional_assessment": {
+                "value": report.emotional_assessment.value,
+                "confidence": report.emotional_assessment.confidence,
                 "overall": report.emotional_assessment.overall,
                 "client_emotions": list(report.emotional_assessment.client_emotions),
                 "operator_emotions": list(report.emotional_assessment.operator_emotions),
@@ -286,14 +290,28 @@ class LocalArtifactStore(ArtifactStore):
 
     def _report_from_json(self, recording_id: RecordingId, payload: dict[str, Any]) -> CallReport:
         question = payload["question_resolved"]
-        satisfaction = payload["client_satisfaction"]
-        emotional = payload["emotional_assessment"]
+        emotional_payload = payload.get("emotional_assessment", {})
+        emotional = (
+            historical_emotional_assessment(str(emotional_payload.get("overall", "")))
+            if int(payload.get("schema_version", 1)) < 2
+            else EmotionalAssessment(
+                overall=str(emotional_payload.get("overall", "Не определено")),
+                value=str(emotional_payload.get("value", "unknown")),
+                confidence=float(emotional_payload.get("confidence", 0)),
+                client_emotions=tuple(str(x) for x in emotional_payload.get("client_emotions", ())),
+                operator_emotions=tuple(
+                    str(x) for x in emotional_payload.get("operator_emotions", ())
+                ),
+                evidence=tuple(str(x) for x in emotional_payload.get("evidence", ())),
+            )
+        )
         return CallReport(
             recording_id=recording_id,
-            satisfaction=Satisfaction[str(payload["satisfaction"])],
             summary=str(payload["summary"]),
             key_points=tuple(str(item) for item in payload.get("key_points", ())),
             generated_at=datetime.fromisoformat(str(payload["generated_at"])),
+            caller_name=str(payload["caller_name"]) if payload.get("caller_name") else None,
+            caller_name_confidence=float(payload.get("caller_name_confidence", 0)),
             client_speaker=str(payload.get("client_speaker", "unknown")),
             operator_speaker=str(payload.get("operator_speaker", "unknown")),
             question_resolved=QuestionResolution(
@@ -301,20 +319,7 @@ class LocalArtifactStore(ArtifactStore):
                 confidence=float(question["confidence"]),
                 evidence=tuple(str(item) for item in question.get("evidence", ())),
             ),
-            client_satisfaction=ClientSatisfaction(
-                value=str(satisfaction["value"]),
-                score_1_5=int(satisfaction["score_1_5"]),
-                confidence=float(satisfaction["confidence"]),
-                evidence=tuple(str(item) for item in satisfaction.get("evidence", ())),
-            ),
-            emotional_assessment=EmotionalAssessment(
-                overall=str(emotional["overall"]),
-                client_emotions=tuple(str(item) for item in emotional.get("client_emotions", ())),
-                operator_emotions=tuple(
-                    str(item) for item in emotional.get("operator_emotions", ())
-                ),
-                evidence=tuple(str(item) for item in emotional.get("evidence", ())),
-            ),
+            emotional_assessment=emotional,
             risks=tuple(str(item) for item in payload.get("risks", ())),
             recommendations=tuple(str(item) for item in payload.get("recommendations", ())),
         )

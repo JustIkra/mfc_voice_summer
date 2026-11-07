@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, auto
 
 from domain.recording import RecordingId
@@ -27,6 +27,7 @@ class DiarizedSegment:
 class DiarizedTranscript:
     recording_id: RecordingId
     segments: tuple[DiarizedSegment, ...]
+    overlap_spans: tuple[TimeSpan, ...] = field(default_factory=tuple)
 
 
 __all__ = ["DiarizedSegment", "DiarizedTranscript", "SpeakerRole"]

@@ -33,10 +33,9 @@ def _repository(tmp_path: Path) -> SqliteDashboardRepository:
             operator_extension="11198",
             operator_name="Первый оператор",
             caller_id="abc%def",
-            satisfaction="dissatisfied",
+            satisfaction="negative",
             resolved="yes",
             summary="Статус заявления",
-            attention=0,
         )
         _insert_call(
             connection,
@@ -48,10 +47,9 @@ def _repository(tmp_path: Path) -> SqliteDashboardRepository:
             operator_extension="11195",
             operator_name="Второй оператор",
             caller_id="79000000002",
-            satisfaction="satisfied",
+            satisfaction="positive",
             resolved="no",
             summary="Жалоба на срок",
-            attention=1,
         )
         _insert_call(
             connection,
@@ -81,7 +79,6 @@ def _insert_call(
     satisfaction: str | None = None,
     resolved: str | None = None,
     summary: str = "",
-    attention: int = 0,
 ) -> None:
     connection.execute(
         """
@@ -107,27 +104,26 @@ def _insert_call(
     )
     if status == "done":
         payload = {
-            "schema_version": 1,
+            "schema_version": 2,
             "call": {"id": call_id},
-            "analysis": {"summary": summary},
+            "analysis": {
+                "summary": summary,
+                "satisfaction": satisfaction,
+                "question_resolved": {"value": resolved, "confidence": 0.9},
+                "emotional_assessment": {"value": satisfaction, "confidence": 0.9},
+                "overall_confidence": 0.9,
+                "needs_review": False,
+            },
         }
         connection.execute(
-            """
-            INSERT INTO reports (
-                call_id, schema_version, satisfaction, question_resolved,
-                client_satisfaction_score, summary, attention_required,
-                generated_at, payload_codec, payload_compressed
-            ) VALUES (?, 1, ?, ?, 3, ?, ?, ?, 'zlib', ?)
-            """,
-            (
-                call_id,
-                satisfaction,
-                resolved,
-                summary,
-                attention,
-                started_at.isoformat(),
-                compress_payload(payload),
-            ),
+            """INSERT INTO reports(call_id,schema_version,satisfaction,question_resolved,
+                resolution_confidence,emotional_confidence,summary,generated_at)
+                VALUES(?,2,?,?,.9,.9,?,?)""",
+            (call_id, satisfaction, resolved, summary, started_at.isoformat()),
+        )
+        connection.execute(
+            "INSERT INTO report_payloads VALUES(?,'zlib',?)",
+            (call_id, compress_payload(payload)),
         )
 
 
@@ -142,11 +138,11 @@ async def test_summary_and_operator_rows_exclude_failed_calls(tmp_path: Path) ->
     assert summary.resolved_calls == 1
     assert summary.average_duration_seconds == 180.0
     assert summary.attention_calls == 1
-    assert summary.satisfaction == {"satisfied": 1, "neutral": 0, "dissatisfied": 1}
+    assert summary.satisfaction == {"positive": 1, "neutral": 0, "negative": 1, "unknown": 0}
     assert summary.resolution == {"yes": 1, "partial": 0, "no": 1, "unknown": 0}
     assert [(item.id, item.total_calls) for item in operators] == [(14, 1), (15, 1)]
     assert [
-        (item.extension, item.satisfied_percent, item.resolved_percent) for item in operators
+        (item.extension, item.positive_percent, item.resolved_percent) for item in operators
     ] == [("11198", 0, 100), ("11195", 100, 0)]
 
 

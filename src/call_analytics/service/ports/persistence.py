@@ -81,6 +81,16 @@ class FinalReportRepository(ABC):
     async def load_payload(self, recording_id: RecordingId) -> dict[str, object] | None:
         raise NotImplementedError
 
+    async def load_legacy_payload(self, recording_id: RecordingId) -> dict[str, object] | None:
+        return None
+
+    async def load_legacy_generated_at(self, recording_id: RecordingId) -> str | None:
+        payload = await self.load_legacy_payload(recording_id)
+        return str(payload.get("generated_at", "")) if payload is not None else None
+
+    async def load_pdf(self, recording_id: RecordingId, version: str = "current") -> bytes | None:
+        return None
+
 
 class SyncRunRepository(ABC):
     @abstractmethod
