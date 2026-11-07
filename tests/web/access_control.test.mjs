@@ -20,6 +20,7 @@ for (const role of ["user", "admin"]) {
     await app.element("#openPasswordProfile").listeners.click();
     assert.equal(app.element("#profileView").hidden, false);
     assert.equal(app.element("#profilePasswordWarning").hidden, false);
+    assert.equal(app.element("#passwordAgeNotice").hidden, true);
     assert.equal(app.element("#profileFirstName").value, "Анна");
     assert.equal(app.element("#profileUsername").textContent, "dummy.profile");
   });
@@ -161,7 +162,7 @@ test("failed profile password CSRF is revalidated before the user retries", asyn
   assert.equal(app.element("#profileView").hidden, false);
 });
 
-test("employee identity escapes names, age alone stays active, admin can edit names only", async () => {
+test("employee identity escapes names, age alone stays active, admin editing includes reset", async () => {
   const records = [{ ...user, role: "admin", first_name: "<Ирина>", last_name: "Демо" }, { ...user, id: "empty", first_name: "", last_name: "", password_expired: true }];
   const app = dashboard();
   await flush();
@@ -169,13 +170,19 @@ test("employee identity escapes names, age alone stays active, admin can edit na
   await app.evaluate("access.showUsers()");
   const rows = app.element("#usersList").innerHTML.split("<tr>").slice(1);
   assert.match(rows[0], /&lt;Ирина&gt; Демо/);
-  assert.match(rows[0], /@dummy.profile/);
+  assert.match(rows[0], /dummy\.profile/);
+  assert.doesNotMatch(app.element("#usersList").innerHTML, /@dummy/);
   assert.equal((rows[0].match(/data-user-action=/g) || []).length, 1);
-  assert.match(rows[0], /data-user-action="edit"/);
+  assert.match(rows[0], /data-user-action="edit"[^>]*>Изменить</);
   assert.match(rows[1], /Имя не указано/);
   assert.match(rows[1], /Активен/);
+  assert.deepEqual([...rows[1].matchAll(/data-user-action="([^"]+)"/g)].map((match) => match[1]), ["edit", "block", "delete"]);
+  assert.equal(app.element("#userCount").textContent, "2 учётные записи · 1 администратор");
   app.evaluate('access.openUserAction("edit","profile-user")');
   assert.equal(app.element("#userDialog").open, true);
+  assert.equal(app.element("#userActionTitle").textContent, "Изменить пользователя");
+  assert.match(app.element("#userActionFields").innerHTML, /data-user-reset/);
+  assert.doesNotMatch(app.element("#userActionFields").innerHTML, /Необязательно|любое время|@/);
   assert.equal(app.element("#editFirstName").value, "<Ирина>");
   app.element("#editFirstName").value = "Новое имя";
   app.element("#editLastName").value = "";
@@ -185,6 +192,45 @@ test("employee identity escapes names, age alone stays active, admin can edit na
   assert.equal(patch.url, "/api/auth/users/profile-user");
   assert.equal(patch.headers["X-CSRF-Token"], "dummy-csrf");
   assert.deepEqual(JSON.parse(patch.body), { first_name: "Новое имя", last_name: "" });
+});
+
+test("password reset lives in the edit dialog and returns to it with name drafts", async () => {
+  const records = [{ ...user, id: "dummy-admin", username: "dummy.admin", role: "admin" }, { ...user, id: "operator", username: "dummy.operator", first_name: "Анна", last_name: "Тестовая" }];
+  const app = dashboard();
+  await flush();
+  app.setAuthHandler((url, opts) => url.endsWith("/operator/reset-password")
+    ? reply({ user: { id: "operator", username: "dummy.operator" }, temporary_password: "DummyTemporaryPassword!42" })
+    : url.endsWith("/users") && opts.method === "GET" ? reply(records) : null);
+  await app.evaluate("access.showUsers()");
+  const reset = { target: { closest: (selector) => selector === "[data-user-reset]" ? {} : null } };
+  app.evaluate('access.openUserAction("edit","operator")');
+  assert.match(app.element("#userActionFields").innerHTML, /data-user-reset[^>]*>Сбросить пароль</);
+  app.element("#editFirstName").value = "Черновик";
+  await app.element("#userActionFields").listeners.click(reset);
+  assert.equal(app.element("#userDialog").dataset.mode, "reset-password");
+  assert.equal(app.element("#userActionTitle").textContent, "Сбросить пароль?");
+  await app.element("#cancelUserAction").listeners.click();
+  assert.equal(app.element("#userDialog").open, true);
+  assert.equal(app.element("#userDialog").dataset.mode, "edit");
+  assert.equal(app.element("#editFirstName").value, "Черновик");
+  await app.element("#userActionFields").listeners.click(reset);
+  let prevented = false;
+  await app.element("#userDialog").listeners.cancel({ preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(app.element("#userDialog").dataset.mode, "edit");
+  await app.element("#userActionFields").listeners.click(reset);
+  await app.element("#userActionForm").listeners.submit(submit);
+  assert.ok(app.requests.some(({ url, method }) => url === "/api/auth/users/operator/reset-password" && method === "POST"));
+  assert.equal(app.element("#userDialog").dataset.mode, "credentials");
+  assert.equal(app.element("#userActionTitle").textContent, "Пароль сброшен");
+  await app.element("#userActionForm").listeners.submit(submit);
+  assert.equal(app.element("#userDialog").open, true);
+  assert.equal(app.element("#userDialog").dataset.mode, "edit");
+  assert.equal(app.element("#editFirstName").value, "Черновик");
+  await app.element("#closeUserDialog").listeners.click();
+  assert.equal(app.element("#userDialog").open, false);
+  app.evaluate('access.openUserAction("reset-password","dummy-admin")');
+  assert.equal(app.element("#userDialog").open, true);
 });
 
 test("creation sends optional names and still accepts username alone", async () => {
@@ -234,4 +280,54 @@ test("identity replacement clears profile drafts, passwords and cached user admi
   assert.equal(app.element("#profileCurrentPassword").value, "");
   assert.equal(app.element("#usersList").innerHTML, "");
   assert.equal(app.element("#navUsers").hidden, true);
+});
+
+test("different-from-current rule waits for the current password", async () => {
+  const app = dashboard({ sessionState: full() });
+  await flush();
+  await app.evaluate("access.showProfile()");
+  app.element("#profileNewPassword").value = "DummyChangedPassword!42";
+  await app.element("#profileNewPassword").listeners.input();
+  assert.equal(app.element("#profilePasswordRule-different").attributes["data-met"], "false");
+  app.element("#profileCurrentPassword").value = "DummyCurrentPassword!42";
+  await app.element("#profileCurrentPassword").listeners.input();
+  assert.equal(app.element("#profilePasswordRule-different").attributes["data-met"], "true");
+});
+
+
+test("admin self reset preserves issued credentials while locking private views", async () => {
+  const app = dashboard();
+  await flush();
+  app.setAuthHandler((url, opts) => url.endsWith("/dummy-admin/reset-password")
+    ? reply({ user: { id: "dummy-admin", username: "dummy.admin" }, temporary_password: "DummyAdminReset!42" })
+    : url.endsWith("/users") && opts.method === "GET" ? reply([{ id: "dummy-admin", username: "dummy.admin", role: "admin" }]) : null);
+  await app.evaluate("access.showUsers()");
+  app.evaluate('access.openUserAction("edit", "dummy-admin")');
+  assert.match(app.element("#userActionFields").innerHTML, /data-user-reset/);
+  await app.element("#userActionFields").listeners.click({ target: { closest: () => ({}) } });
+  await app.element("#userActionForm").listeners.submit(submit);
+  app.setSession(null);
+  await app.evaluate("access.verifySession()");
+  assert.equal(app.element("#userDialog").open, true);
+  assert.match(app.element("#userActionFields").innerHTML, /DummyAdminReset!42/);
+  assert.equal(app.element("#usersList").innerHTML, "");
+  assert.equal(app.element("#mainMenu").hidden, true);
+  assert.equal(app.element("#dashboardView").hidden, true);
+  await app.element("#userActionForm").listeners.submit(submit);
+  assert.equal(app.element("#userDialog").open, false);
+  assert.equal(app.element("#userActionFields").innerHTML, "");
+  assert.equal(app.element("#loginForm").hidden, false);
+});
+
+
+test("user subtitle counts administrators from the returned records", async () => {
+  const app = dashboard();
+  await flush();
+  app.setAuthHandler((url) => url.endsWith("/users") ? reply([
+    { id: "admin-one", username: "dummy.one", role: "admin" },
+    { id: "admin-two", username: "dummy.two", role: "admin" },
+    { ...user },
+  ]) : null);
+  await app.evaluate("access.showUsers()");
+  assert.equal(app.element("#userCount").textContent, "3 учётные записи · 2 администратора");
 });

@@ -363,7 +363,7 @@ h1 {
 
 .resolution-grid .unknown {
   color: white;
-  background: var(--navy);
+  background: var(--muted);
 }
 
 .quality-ribbon > span {
@@ -380,7 +380,7 @@ h1 {
 
 .quality-ribbon .neutral {
   color: white;
-  background: var(--amber);
+  background: var(--teal);
 }
 
 .quality-ribbon .bad {
@@ -416,7 +416,7 @@ h1 {
 }
 
 .swatch.neutral {
-  background: var(--amber);
+  background: var(--teal);
 }
 
 .swatch.bad {
@@ -566,7 +566,12 @@ select {
 
 .filter-actions {
   display: flex;
+  grid-column: span 2;
   gap: 0.5rem;
+}
+
+.filter-actions .button {
+  white-space: nowrap;
 }
 
 .button,
@@ -770,7 +775,7 @@ tbody tr:hover {
 
 table {
   width: 100%;
-  min-width: 78rem;
+  min-width: 72rem;
   border-collapse: collapse;
   background: white;
 }
@@ -820,8 +825,8 @@ td {
 }
 
 .pill.neutral {
-  color: #805c18;
-  background: #f6e8c8;
+  color: var(--teal);
+  background: var(--teal-soft);
 }
 
 .pill.negative {
@@ -850,6 +855,7 @@ td {
 }
 
 .report-link {
+  white-space: nowrap;
   border: 0;
   padding: 0;
   color: var(--teal);
@@ -1279,8 +1285,8 @@ dialog::backdrop {
 
 .quality-ribbon .unknown,
 .swatch.unknown {
-  color: var(--ink);
-  background: var(--line);
+  color: white;
+  background: var(--muted);
 }
 
 .pill.review {
@@ -1485,6 +1491,10 @@ dialog::backdrop {
   .dialog-footer {
     display: grid;
     grid-template-columns: 1fr;
+  }
+
+  .filter-actions {
+    grid-column: auto;
   }
 
   .pagination {

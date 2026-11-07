@@ -130,7 +130,7 @@ def test_admin_http_actions_and_60_day_session_status(auth_client) -> None:
         == "password_change_required"
     )
     admin_id = state["user"]["id"]
-    for action in ("reset-password", "block", "unblock"):
+    for action in ("block", "unblock"):
         assert (
             client.post(f"/api/auth/users/{admin_id}/{action}", headers=headers).status_code == 403
         )
@@ -296,3 +296,32 @@ def test_invalid_new_password_preserves_permanent_credentials(auth_client):
     assert response.status_code == 422
     assert client.get("/api/auth/verify").status_code == 200
     assert login(client).status_code == 200
+
+
+def test_admin_http_self_reset_requires_new_login_and_temporary_password_change(
+    auth_client,
+) -> None:
+    client, _, _ = auth_client
+    state = login(client).json()
+    path = f"/api/auth/users/{state['user']['id']}/reset-password"
+    assert client.post(path).status_code == 403
+    reset = client.post(path, headers={"X-CSRF-Token": state["csrf_token"]})
+    assert reset.status_code == 200
+    assert reset.headers["cache-control"] == "no-store"
+    assert reset.json()["user"]["must_change_password"] is True
+    assert client.get("/api/auth/session").status_code == 401
+    assert client.get("/api/auth/users").status_code == 401
+    state = login(client, password=reset.json()["temporary_password"]).json()
+    assert state["password_change_required"] is True
+    assert client.get("/api/auth/users").status_code == 403
+    changed = client.post(
+        "/api/auth/change-password",
+        json={
+            "new_password": "DummyNewAdminPassword!42",
+            "confirm_password": "DummyNewAdminPassword!42",
+        },
+        headers={"X-CSRF-Token": state["csrf_token"]},
+    )
+    assert changed.status_code == 200
+    assert not changed.json()["password_change_required"]
+    assert client.get("/api/auth/users").status_code == 200

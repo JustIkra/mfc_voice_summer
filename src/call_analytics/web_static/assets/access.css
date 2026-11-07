@@ -176,7 +176,7 @@
 
 .users-heading h1 {
   margin-bottom: 0.7rem;
-  color: var(--navy);
+  color: var(--ink);
   font-size: 2rem;
   max-width: none;
   letter-spacing: normal;
@@ -222,6 +222,7 @@
 .users-table th:nth-child(5) { width: 36%; }
 
 .users-table td {
+  vertical-align: middle;
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
   padding: 1rem;
@@ -240,15 +241,29 @@
 }
 
 .user-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.5rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
 }
 
 .user-actions .button {
-  flex: 1;
-  padding: 0.65rem 0.7rem;
-  font-size: 0.8rem;
+  min-height: 2rem;
+  border-radius: 0.5rem;
+  padding: 0 0.6875rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.button.text-danger {
+  border: 0;
+  color: #8d3440;
+  background: transparent;
+}
+
+.button.text-danger:not(:disabled):hover {
+  background: #f2dce0;
 }
 
 .button.danger {
@@ -320,10 +335,8 @@
 
 .password-age-notice {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 0.65rem;
-  margin-top: 1rem;
 }
 
 .password-age-notice .pill,
@@ -337,6 +350,37 @@
   border-radius: 0.75rem;
   padding: 1rem;
   line-height: 1.6;
+}
+
+.profile-view > .warning-notice {
+  margin-bottom: 1.25rem;
+}
+
+.user-password-section {
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
+  border-top: 1px solid var(--line);
+  padding-top: 1rem;
+}
+
+.user-password-section h3 {
+  margin: 0;
+  color: var(--navy);
+  font-size: 1rem;
+}
+
+.user-password-section p {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.user-password-section .button {
+  min-height: 2rem;
+  border-radius: 0.5rem;
+  padding: 0 0.6875rem;
+  font-size: 0.78rem;
+  font-weight: 600;
 }
 
 .profile-grid {
@@ -442,8 +486,8 @@
 }
 
 @media (max-width: 1024px) {
-  .user-actions { grid-template-columns: minmax(0, 1fr); }
   .profile-grid { grid-template-columns: minmax(0, 1fr); }
+  .topbar-actions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.65rem; }
 }
 
 @media (max-width: 767px) {
@@ -456,10 +500,10 @@
   .users-heading .button { width: 100%; }
   .profile-card > .button { width: 100%; }
   .profile-view { padding-inline: 0.75rem; }
-  .password-age-notice { margin-inline: 0.75rem; }
   .users-table, .users-table tbody { display: block; }
   .users-table thead { display: none; }
-  .users-table tr {
+  .users-table tr,
+  .users-table tr:hover {
     display: grid;
     gap: 0.9rem;
     margin-bottom: 1rem;
@@ -469,18 +513,18 @@
     background: white;
   }
   .users-table td, .users-table td:first-child, .users-table td:last-child {
-    display: grid;
-    grid-template-columns: 6.5rem minmax(0, 1fr);
-    gap: 0.5rem;
+    display: block;
     min-width: 0;
     border: 0;
     border-radius: 0;
     padding: 0;
   }
-  .users-table td::before { content: attr(data-label); color: var(--muted); }
-  .users-table td:last-child { grid-template-columns: minmax(0, 1fr); }
-  .users-table td:last-child::before { display: none; }
-  .user-actions .button { width: 100%; }
+  .users-table td[data-label="Роль"] { color: var(--muted); }
+  .users-table td[data-label="Смена пароля"] { color: var(--muted); }
+  .users-table td[data-label="Смена пароля"]::before { content: "Смена пароля: "; }
+  .user-actions { flex-wrap: nowrap; }
+  .user-actions .button,
+  .user-password-section .button { min-height: 2.75rem; }
   .user-status { white-space: normal; }
   #userDialog .dialog-footer { width: 100%; flex-direction: column; }
 }

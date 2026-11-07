@@ -9,6 +9,7 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
   let selected = null;
   let issued = null;
   let dialogMode = "";
+  let returnEdit = null;
   let loginBusy = false;
   let changeBusy = false;
   let mutationBusy = false;
@@ -27,7 +28,7 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
     el("dashboardView").hidden = view !== "dashboard";
     el("usersView").hidden = view !== "users";
     el("profileView").hidden = view !== "profile";
-    el("loginForm").hidden = view !== "login";
+    el("loginForm").hidden = !["login", "reset-issued"].includes(view);
     el("passwordForm").hidden = view !== "change";
     el("passwordChanged").hidden = view !== "changed";
     el("accessStatus").hidden = !["checking", "error", "logout-error"].includes(view);
@@ -36,9 +37,8 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
     el("syncStatus").hidden = view !== "dashboard";
     el("navUsers").hidden = !full || session?.role !== "admin";
     el("navProfile").hidden = !full;
-    el("passwordAgeNotice").hidden = !full || !ageWarning();
+    el("passwordAgeNotice").hidden = !full || view === "profile" || !ageWarning();
     el("profilePasswordWarning").hidden = !full || !ageWarning();
-    el("openPasswordProfile").textContent = view === "profile" ? "К смене пароля" : "Перейти в профиль";
     el("sessionUsername").textContent = session?.user?.username || "";
     el("sessionRole").textContent = session?.role === "admin" ? "Администратор" : "Пользователь";
     el("navCalls").setAttribute("aria-current", view === "dashboard" ? "page" : "false");
@@ -54,6 +54,7 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
 
   function clearCredentials() {
     issued = null;
+    returnEdit = null;
     selected = null;
     dialogMode = "";
     el("userActionFields").innerHTML = "";
@@ -83,7 +84,7 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
     view = next;
     if (changed) onNavigate();
     if (next === "checking") el("accessMessage").textContent = "Проверяем вход…";
-    if (next !== "users") {
+    if (!["users", "reset-issued"].includes(next)) {
       clearCredentials();
       el("userDialog").close();
     }
@@ -166,7 +167,7 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
   }
 
   async function verifySession({ duringChange = false } = {}) {
-    if (logoutBusy || view === "logout-error" || loginBusy || (changeBusy && !duringChange)) return false;
+    if (logoutBusy || view === "reset-issued" || view === "logout-error" || loginBusy || (changeBusy && !duringChange)) return false;
     if (verification?.version === version) return verification.promise;
     const ticket = version;
     const pending = (async () => {
@@ -217,7 +218,8 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
 
   function updateProfileRules() {
     const value = el("profileNewPassword").value;
-    const rules = { ...passwordRules(value), different: !!value && value !== el("profileCurrentPassword").value };
+    const current = el("profileCurrentPassword").value;
+    const rules = { ...passwordRules(value), different: !!current && value !== current };
     for (const [key, passes] of Object.entries(rules)) {
       const met = !!value && passes;
       el(`profilePasswordRule-${key}`).classList.toggle("is-met", met);
@@ -264,7 +266,7 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
     } finally {
       profileBusy = false;
       el("profileSubmit").disabled = false;
-      el("profileSubmit").textContent = "Сохранить личные данные";
+      el("profileSubmit").textContent = "Сохранить изменения";
     }
   });
 
@@ -299,7 +301,7 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
     } finally {
       changeBusy = false;
       el("profilePasswordSubmit").disabled = false;
-      el("profilePasswordSubmit").textContent = "Обновить пароль";
+      el("profilePasswordSubmit").textContent = "Изменить пароль";
     }
   });
   for (const id of ["profileCurrentPassword", "profileNewPassword"]) el(id).addEventListener("input", updateProfileRules);
@@ -411,18 +413,18 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
   }
 
   function renderUsers() {
-    const countLabel = { one: "учётная запись", few: "учётные записи", many: "учётных записей", other: "учётных записей" }[new Intl.PluralRules("ru-RU").select(users.length)];
-    el("userCount").textContent = `${users.length} ${countLabel} · 1 администратор`;
+    const admins = users.filter((user) => user.role === "admin").length;
+    el("userCount").textContent = `${plural(users.length, ["учётная запись", "учётные записи", "учётных записей"])} · ${plural(admins, ["администратор", "администратора", "администраторов"])}`;
     el("usersList").innerHTML = users.map((user) => {
       const blocked = user.status === "blocked" || user.is_blocked;
       const status = blocked ? "blocked" : user.status === "password_change_required" || user.must_change_password ? "change-required" : "active";
       const label = { blocked: "Заблокирован", "change-required": "Требуется смена пароля", active: "Активен" }[status];
-      const actions = [["edit", "Изменить данные"], ...(user.role === "admin" ? [] : [
-        ["reset-password", "Сбросить"], [blocked ? "unblock" : "block", blocked ? "Разблокировать" : "Блокировать"], ["delete", "Удалить"],
+      const actions = [["edit", "Изменить"], ...(user.role === "admin" ? [] : [
+        [blocked ? "unblock" : "block", blocked ? "Разблокировать" : "Блокировать"], ["delete", "Удалить"],
       ])];
-      const buttons = actions.map(([action, title]) => `<button class="button ${action === "delete" ? "danger" : "ghost"}" type="button" data-user-action="${action}" data-user-id="${accessEscape(user.id)}">${title}</button>`).join("");
+      const buttons = actions.map(([action, title]) => `<button class="button ${action === "delete" ? "text-danger" : "ghost"}" type="button" data-user-action="${action}" data-user-id="${accessEscape(user.id)}">${title}</button>`).join("");
       const name = [user.first_name, user.last_name].filter(Boolean).join(" ") || "Имя не указано";
-      return `<tr><td data-label="Сотрудник"><div class="user-identity"><strong>${accessEscape(name)}</strong><span>@${accessEscape(user.username)}</span></div></td><td data-label="Роль">${user.role === "admin" ? "Администратор" : "Пользователь"}</td><td data-label="Статус"><span class="pill user-status ${status}">${label}</span></td><td data-label="Смена пароля">${passwordDate(user)}</td><td data-label="Действия"><div class="user-actions">${buttons}</div></td></tr>`;
+      return `<tr><td data-label="Сотрудник"><div class="user-identity"><strong>${accessEscape(name)}</strong><span>${accessEscape(user.username)}</span></div></td><td data-label="Роль">${user.role === "admin" ? "Администратор" : "Пользователь"}</td><td data-label="Статус"><span class="pill user-status ${status}">${label}</span></td><td data-label="Смена пароля">${passwordDate(user)}</td><td data-label="Действия"><div class="user-actions">${buttons}</div></td></tr>`;
     }).join("");
   }
 
@@ -430,13 +432,13 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
     if (view !== "users" || session?.role !== "admin" || mutationBusy) return;
     const user = users.find((item) => String(item.id) === String(id));
     if (!["create", "edit", "reset-password", "block", "unblock", "delete"].includes(action)) return;
-    if (action !== "create" && (!user || (user.role === "admin" && action !== "edit"))) return;
+    if (action !== "create" && (!user || (user.role === "admin" && ["block", "unblock", "delete"].includes(action)))) return;
     clearCredentials();
     el("usersFeedback").textContent = "";
     dialogMode = action;
     el("userDialog").dataset.mode = action;
     selected = user;
-    const titles = { create: "Создать пользователя", edit: "Изменить данные", "reset-password": "Сбросить пароль?", block: "Заблокировать доступ?", unblock: "Разблокировать доступ?", delete: "Удалить пользователя?" };
+    const titles = { create: "Создать пользователя", edit: "Изменить пользователя", "reset-password": "Сбросить пароль?", block: "Заблокировать доступ?", unblock: "Разблокировать доступ?", delete: "Удалить пользователя?" };
     el("userActionTitle").textContent = titles[action] || "";
     el("userActionSubmit").textContent = { create: "Создать пользователя", edit: "Сохранить изменения", "reset-password": "Сбросить пароль", block: "Заблокировать", unblock: "Разблокировать", delete: "Удалить" }[action];
     el("userActionSubmit").classList.toggle("danger", action === "delete");
@@ -447,18 +449,46 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
       el("createFirstName").value = "";
       el("createLastName").value = "";
     } else if (action === "edit") {
-      el("userActionFields").innerHTML = `<p>Имя и фамилию можно изменить в любое время.</p><p class="action-username">Логин: @${accessEscape(user.username)}</p>${nameFields("edit")}`;
+      const reset = '<section class="user-password-section" aria-labelledby="userPasswordTitle"><h3 id="userPasswordTitle">Пароль</h3><p>Сброс создаст временный пароль. При следующем входе пользователь задаст новый.</p><button class="button ghost" type="button" data-user-reset>Сбросить пароль</button></section>';
+      el("userActionFields").innerHTML = `<p class="action-username">Логин: ${accessEscape(user.username)}</p>${nameFields("edit")}${reset}`;
       el("editFirstName").value = user.first_name || "";
       el("editLastName").value = user.last_name || "";
     } else {
       const message = { "reset-password": "Новый временный пароль будет создан автоматически. Старый пароль перестанет действовать. При следующем входе потребуется сменить пароль.", block: "Пользователь не сможет войти. Все текущие сеансы будут завершены.", unblock: "Пользователь снова сможет войти. Если требуется смена пароля, она останется обязательной.", delete: "Учётная запись будет удалена без возможности восстановления. Пользователь потеряет доступ, текущие сеансы будут завершены." }[action];
       el("userActionFields").innerHTML = `<p class="action-username">${accessEscape(user.username)}</p><p>${message}</p>`;
     }
-    el("userDialog").showModal();
+    if (!el("userDialog").open) el("userDialog").showModal();
   }
 
   function nameFields(prefix) {
-    return `<label class="access-field">Имя<input id="${prefix}FirstName" name="first_name" maxlength="128" autocomplete="off" /><small class="field-help">Необязательно</small></label><label class="access-field">Фамилия<input id="${prefix}LastName" name="last_name" maxlength="128" autocomplete="off" /><small class="field-help">Необязательно</small></label>`;
+    return `<label class="access-field">Имя<input id="${prefix}FirstName" name="first_name" maxlength="128" autocomplete="off" /></label><label class="access-field">Фамилия<input id="${prefix}LastName" name="last_name" maxlength="128" autocomplete="off" /></label>`;
+  }
+
+  function startResetFromEdit() {
+    if (dialogMode !== "edit" || !selected || mutationBusy) return;
+    const back = { id: selected.id, first_name: el("editFirstName").value, last_name: el("editLastName").value };
+    openUserAction("reset-password", back.id);
+    if (dialogMode === "reset-password") returnEdit = back;
+  }
+
+  function backToEdit() {
+    const back = returnEdit;
+    openUserAction("edit", back.id);
+    if (dialogMode !== "edit") return closeUserDialog();
+    el("editFirstName").value = back.first_name;
+    el("editLastName").value = back.last_name;
+  }
+
+  function closeUserDialog() {
+    el("userDialog").close();
+    clearCredentials();
+    if (view === "reset-issued") setView("login");
+  }
+
+  function dismissUserDialog() {
+    if (mutationBusy) return;
+    if (returnEdit && ["reset-password", "credentials"].includes(dialogMode)) backToEdit();
+    else closeUserDialog();
   }
 
   function showCredentials(result, reset) {
@@ -478,7 +508,7 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
   el("userActionForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     if (mutationBusy) return;
-    if (dialogMode === "credentials") { el("userDialog").close(); clearCredentials(); return; }
+    if (dialogMode === "credentials") { dismissUserDialog(); return; }
     if (view !== "users" || session?.role !== "admin" || !dialogMode) return;
     const action = dialogMode;
     const originalLabel = el("userActionSubmit").textContent;
@@ -496,8 +526,16 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
         : await request(`users/${encodeURIComponent(selected.id)}${action === "delete" ? "" : `/${action}`}`, { method: action === "delete" ? "DELETE" : "POST" });
       if (ticket !== version || view !== "users") return;
       if (action === "edit" && selected.id === session.user.id) updateOwnUser(result);
+      if (action === "reset-password" && selected.id === session.user.id) {
+        version++;
+        session = null;
+        returnEdit = null;
+        setView("reset-issued");
+        showCredentials(result, true);
+        return;
+      }
       if (["create", "reset-password"].includes(action)) showCredentials(result, action === "reset-password");
-      else { el("userDialog").close(); clearCredentials(); el("usersFeedback").textContent = { edit: "Личные данные сохранены", block: "Доступ заблокирован", unblock: "Доступ разблокирован", delete: "Пользователь удалён" }[action]; }
+      else { closeUserDialog(); el("usersFeedback").textContent = { edit: "Личные данные сохранены", block: "Доступ заблокирован", unblock: "Доступ разблокирован", delete: "Пользователь удалён" }[action]; }
       showUsers();
     } catch (error) {
       if (ticket === version) await handleError(error, el("userActionError"));
@@ -516,13 +554,21 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
   });
   el("createUser").addEventListener("click", () => openUserAction("create"));
   el("retryUsers").addEventListener("click", showUsers);
-  for (const id of ["closeUserDialog", "cancelUserAction"]) el(id).addEventListener("click", () => {
-    if (!mutationBusy) { el("userDialog").close(); clearCredentials(); }
+  for (const id of ["closeUserDialog", "cancelUserAction"]) el(id).addEventListener("click", dismissUserDialog);
+  el("userDialog").addEventListener("cancel", (event) => {
+    if (!mutationBusy && !returnEdit) return;
+    event.preventDefault();
+    dismissUserDialog();
   });
-  el("userDialog").addEventListener("cancel", (event) => { if (mutationBusy) event.preventDefault(); });
-  el("userDialog").addEventListener("close", clearCredentials);
+  el("userDialog").addEventListener("close", () => {
+    clearCredentials();
+    if (view === "reset-issued") setView("login");
+  });
   el("userDialog").addEventListener("click", (event) => {
-    if (event.target === el("userDialog") && !mutationBusy) { el("userDialog").close(); clearCredentials(); }
+    if (event.target === el("userDialog")) dismissUserDialog();
+  });
+  el("userActionFields").addEventListener("click", (event) => {
+    if (event.target.closest("[data-user-reset]")) startResetFromEdit();
   });
   el("userActionFields").addEventListener("click", async (event) => {
     const button = event.target.closest("[data-copy]");
@@ -538,11 +584,7 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
 
   el("navCalls").addEventListener("click", showDashboard);
   el("navProfile").addEventListener("click", showProfile);
-  el("openPasswordProfile").addEventListener("click", () => {
-    const alreadyProfile = view === "profile";
-    showProfile();
-    if (alreadyProfile) { el("profilePasswordForm").scrollIntoView({ block: "start" }); el("profileCurrentPassword").focus(); }
-  });
+  el("openPasswordProfile").addEventListener("click", showProfile);
   el("navUsers").addEventListener("click", showUsers);
   el("logout").addEventListener("click", logout);
   el("changeLogout").addEventListener("click", logout);
@@ -566,6 +608,11 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
       }
     },
   };
+}
+
+export function plural(count, [one, few, many]) {
+  const form = { one, few, many }[new Intl.PluralRules("ru").select(count)] || few;
+  return `${count} ${form}`;
 }
 
 function accessEscape(value) {

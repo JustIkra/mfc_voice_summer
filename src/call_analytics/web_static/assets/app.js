@@ -1,5 +1,5 @@
-import { createAccessUI } from "./access.js?v=profile-20261106-1";
-import { createNavigation } from "./navigation.js?v=profile-20261106-1";
+import { createAccessUI, plural } from "./access.js?v=admin-review-20261107-1";
+import { createNavigation } from "./navigation.js?v=admin-review-20261107-1";
 import { createDatePicker } from "./calendar.js";
 
 const state = {
@@ -27,6 +27,11 @@ const labels = {
   operator: "Оператор",
   client: "Клиент",
 };
+
+const CALLS = ["звонок", "звонка", "звонков"];
+const REPORTS = ["отчёт", "отчёта", "отчётов"];
+const CONVERSATIONS = ["разговор", "разговора", "разговоров"];
+const PEOPLE = ["человек", "человека", "человек"];
 
 const emotionLabels = {
   neutral: "Нейтральная речь",
@@ -400,10 +405,10 @@ function renderSummary() {
   setText("heroTotal", total);
   setText("metricTotal", total);
   setText("metricResolved", `${percent(summary.resolved_calls, total)}%`);
-  setText("metricResolvedCount", `${summary.resolved_calls || 0} разговоров`);
+  setText("metricResolvedCount", plural(summary.resolved_calls || 0, CONVERSATIONS));
   setText("metricDuration", formatDuration(summary.average_duration_seconds));
   setText("metricAttention", compatible ? summary.attention_calls : "—");
-  setText("qualityCount", `${total} отчётов`);
+  setText("qualityCount", plural(total, REPORTS));
   for (const [key, suffix, description] of [
     ["positive", "Good", "позитивный фон"],
     ["neutral", "Neutral", "нейтральный фон"],
@@ -414,7 +419,7 @@ function renderSummary() {
     setText(`percent${suffix}`, compatible ? `${percent(satisfaction[key], total)}%` : "—");
     setText(`quality${suffix}`, compatible ? `${percent(satisfaction[key], total)}% ${description}` : `— ${description}`);
   }
-  setText("resolutionCount", `${total} отчётов`);
+  setText("resolutionCount", plural(total, REPORTS));
   for (const key of ["yes", "partial", "no", "unknown"]) {
     const suffix = key[0].toUpperCase() + key.slice(1);
     setText(`resolution${suffix}`, resolution[key]);
@@ -430,7 +435,7 @@ function renderSummary() {
 }
 
 function renderOperators() {
-  setText("operatorCount", `${state.operators.length} человек`);
+  setText("operatorCount", plural(state.operators.length, PEOPLE));
   const selected = nodes.operator.value;
   const options = [
     { value: "", label: "Все операторы" },
@@ -468,7 +473,7 @@ function renderOperators() {
 }
 
 function renderCalls() {
-  setText("journalCount", `${state.totalItems} звонков`);
+  setText("journalCount", plural(state.totalItems, CALLS));
   if (!state.calls.length) {
     nodes.journal.innerHTML = '<tr><td colspan="9"><div class="empty">За выбранный период готовых отчётов нет.</div></td></tr>';
     return;
@@ -755,7 +760,7 @@ function initializeAudioPlayer() {
 }
 
 function renderTranscript(segment) {
-  const start = Number(segment.start_seconds || 0).toFixed(1);
+  const start = formatDuration(Math.floor(Number(segment.start_seconds) || 0));
   return `<article class="utterance"><span class="utterance-time">${start}</span><div><strong>${labels[segment.speaker] || "Роль не определена"}</strong><p>${escapeHtml(segment.text || "")}</p></div></article>`;
 }
 

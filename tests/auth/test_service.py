@@ -99,9 +99,9 @@ def test_admin_crud_resets_blocks_and_deletes_revoke_sessions(auth) -> None:
     ]
     app.service.delete_user(admin.token, uid)
     assert len(app.service.list_users(admin.token)) == 1
-    for action in (app.service.reset_password, app.service.delete_user):
-        with pytest.raises(AuthError):
-            action(admin.token, admin.payload["user"]["id"])
+    with pytest.raises(AuthError) as protected:
+        app.service.delete_user(admin.token, admin.payload["user"]["id"])
+    assert protected.value.code == "admin_protected"
     with pytest.raises(AuthError):
         app.service.block_user(admin.token, admin.payload["user"]["id"], blocked=True)
 
@@ -133,3 +133,25 @@ def test_bootstrap_requires_secret_and_accepts_coordinator_hex_hash(tmp_path) ->
         hasher=PasswordHasher(1000),
     )
     assert app.service.login("admin", ADMIN_PASSWORD).payload["user"]["role"] == "admin"
+
+
+def test_admin_can_reset_own_password_and_old_sessions_are_revoked(auth) -> None:
+    app, _ = auth
+    admin = app.service.login("admin", ADMIN_PASSWORD)
+    other = app.service.login("admin", ADMIN_PASSWORD)
+    credentials = app.service.reset_password(admin.token, admin.payload["user"]["id"])
+    assert credentials.user["must_change_password"] is True
+    assert credentials.user["role"] == "admin"
+    for token in (admin.token, other.token):
+        with pytest.raises(AuthError) as revoked:
+            app.service.session(token)
+        assert revoked.value.status_code == 401
+    with pytest.raises(AuthError):
+        app.service.login("admin", ADMIN_PASSWORD)
+    temporary = app.service.login("admin", credentials.temporary_password)
+    assert temporary.payload["password_change_required"] is True
+    with pytest.raises(AuthError):
+        app.service.list_users(temporary.token)
+    changed = app.service.change_password(temporary.token, USER_PASSWORD, USER_PASSWORD)
+    assert changed.payload["password_change_required"] is False
+    assert app.service.list_users(changed.token)[0]["role"] == "admin"

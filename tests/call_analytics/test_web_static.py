@@ -102,10 +102,33 @@ def test_profile_has_both_cards_and_only_temporary_password_copy_blocks_access()
     ):
         assert f'id="{element_id}"' in html
     assert "Отличается от текущего" in html
-    assert "Ограничений на частоту смены нет" in html
+    assert "Без пробелов" in html
+    assert "Хотя бы один спецсимвол" in html
+    assert "Минимум один спецсимвол" not in html
+    for removed in ("любое время", "Ограничений на частоту смены нет", "не ограничение доступа"):
+        assert removed not in html
+        assert removed not in script
+    warning = html.split('id="profilePasswordWarning"', 1)[1].split("</p>", 1)[0]
+    assert "в профиле" not in warning
+    assert html.index('id="profilePasswordWarning"') < html.index('class="profile-grid"')
+    assert html.index('id="passwordAgeNotice"') < html.index("</header>")
     assert "Следующая смена потребуется" not in html
     assert "Срок действия пароля истёк" not in script
     assert "Пароль нужно менять каждые 60 дней" not in script
+
+
+def test_admin_actions_are_compact_and_journal_fits_desktop_container() -> None:
+    access_css = _read("assets/access.css")
+    app_css = _read("assets/app.css")
+    actions = access_css.split(".user-actions {", 1)[1].split("}", 1)[0]
+    assert "display: flex" in actions
+    assert "min-height: 2rem" in access_css.split(".user-actions .button {", 1)[1].split("}", 1)[0]
+    assert ".button.text-danger" in access_css
+    table = app_css.split("\ntable {", 1)[1].split("}", 1)[0]
+    min_width = float(table.split("min-width:", 1)[1].split("rem", 1)[0])
+    assert min_width * 16 <= 1194
+    filter_button = app_css.split(".filter-actions .button {", 1)[1].split("}", 1)[0]
+    assert "white-space: nowrap" in filter_button
 
 
 def test_frontend_uses_server_filters_pagination_and_cancellable_requests() -> None:

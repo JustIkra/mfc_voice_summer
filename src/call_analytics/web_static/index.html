@@ -7,8 +7,8 @@
     <link rel="icon" href="/assets/brand/favicon.ico" sizes="16x16 32x32 48x48" />
     <link rel="icon" href="/assets/brand/favicon.svg" type="image/svg+xml" sizes="any" />
     <link rel="apple-touch-icon" href="/assets/brand/apple-touch-icon.png" sizes="180x180" />
-    <link rel="stylesheet" href="/assets/app.css?v=report-versions-20261106-1" />
-    <link rel="stylesheet" href="/assets/access.css?v=profile-20261106-1" />
+    <link rel="stylesheet" href="/assets/app.css?v=admin-review-20261107-1" />
+    <link rel="stylesheet" href="/assets/access.css?v=admin-review-20261107-1" />
     <link rel="stylesheet" href="/assets/interactions.css?v=motion-20261106-1" />
   </head>
   <body>
@@ -42,11 +42,13 @@
             <div class="brand-copy"><strong>МФЦ</strong><span>Анализ звонков</span></div>
           </div>
         </div>
-        <button class="system-state" id="syncStatus" type="button" hidden>Синхронизация не запускалась</button>
+        <div class="topbar-actions">
+          <button class="system-state" id="syncStatus" type="button" hidden>Синхронизация не запускалась</button>
+          <aside class="password-age-notice" id="passwordAgeNotice" hidden aria-label="Напоминание о пароле">
+            <span class="pill">Паролю 60+ дней</span><button class="button ghost" id="openPasswordProfile" type="button">Перейти в профиль</button>
+          </aside>
+        </div>
       </header>
-      <aside class="password-age-notice" id="passwordAgeNotice" hidden aria-label="Напоминание о пароле">
-        <span class="pill">Паролю 60+ дней</span><button class="button ghost" id="openPasswordProfile" type="button">Перейти в профиль</button>
-      </aside>
 
       <section class="auth-stage" id="authView" aria-label="Доступ к системе">
         <div class="access-card" id="accessStatus" role="status"><h1>Вход в систему</h1><p id="accessMessage">Проверяем вход…</p><button class="button primary" id="retryAccess" type="button" hidden>Повторить</button></div>
@@ -57,13 +59,12 @@
           <label class="access-field">Пароль<span class="password-input"><input id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Введите пароль" maxlength="1024" required /><button type="button" data-password-toggle="loginPassword" aria-pressed="false" aria-controls="loginPassword">Показать</button></span></label>
           <p class="field-error" id="loginError" role="alert"></p>
           <button class="button primary" id="loginSubmit" type="submit">Войти</button>
-          <p class="field-help">Доступ предоставляет администратор</p>
         </form>
         <form class="access-card access-form" id="passwordForm" novalidate hidden>
           <h1>Создайте новый пароль</h1>
           <p id="passwordExplanation">Временный пароль действует только до первой смены.</p>
           <label class="access-field">Новый пароль<span class="password-input"><input id="newPassword" name="new_password" type="password" autocomplete="new-password" minlength="15" maxlength="1024" aria-describedby="passwordRules newPasswordError" required /><button type="button" data-password-toggle="newPassword" aria-pressed="false" aria-controls="newPassword">Показать</button></span></label>
-          <ul class="password-rules" id="passwordRules"><li id="passwordRule-length">Минимум 15 символов</li><li id="passwordRule-special">Минимум один спецсимвол</li><li id="passwordRule-clean">Без пробелов</li></ul>
+          <ul class="password-rules" id="passwordRules"><li id="passwordRule-length">Минимум 15 символов</li><li id="passwordRule-special">Хотя бы один спецсимвол</li><li id="passwordRule-clean">Без пробелов</li></ul>
           <p class="field-error" id="newPasswordError" role="alert"></p>
           <label class="access-field">Повторите новый пароль<span class="password-input"><input id="confirmPassword" name="confirm_password" type="password" autocomplete="new-password" maxlength="1024" aria-describedby="confirmPasswordError" required /><button type="button" data-password-toggle="confirmPassword" aria-pressed="false" aria-controls="confirmPassword">Показать</button></span></label>
           <p class="field-error" id="confirmPasswordError" role="alert"></p>
@@ -72,13 +73,14 @@
         </form>
         <section class="access-card access-form" id="passwordChanged" hidden aria-labelledby="passwordChangedTitle">
           <h1 id="passwordChangedTitle">Пароль изменён</h1>
-          <p>Новый пароль сохранён. Вы можете менять его в профиле в любое время.</p>
+          <p>Новый пароль сохранён.</p>
           <p class="success-notice" role="status"><span aria-hidden="true">✓</span> Пароль успешно изменён</p>
           <button class="button primary" id="continueToCalls" type="button">Перейти к звонкам</button>
         </section>
       </section>
       <section class="profile-view" id="profileView" hidden aria-labelledby="profileTitle">
         <header class="users-heading"><h1 id="profileTitle" tabindex="-1">Профиль</h1><p>Личные данные и безопасность учётной записи</p></header>
+        <p class="warning-notice" id="profilePasswordWarning" role="status" hidden>Пароль не менялся 60 дней или больше. Рекомендуем обновить его.</p>
         <div class="profile-grid">
           <form class="profile-card access-form" id="profileForm">
             <h2>Личные данные</h2>
@@ -87,22 +89,20 @@
             <label class="access-field">Фамилия<input id="profileLastName" name="last_name" maxlength="128" autocomplete="family-name" /></label>
             <p class="field-error" id="profileError" role="alert"></p>
             <p class="success-notice" id="profileFeedback" role="status"></p>
-            <button class="button primary" id="profileSubmit" type="submit">Сохранить личные данные</button>
+            <button class="button primary" id="profileSubmit" type="submit">Сохранить изменения</button>
           </form>
           <form class="profile-card access-form" id="profilePasswordForm" novalidate>
             <h2>Смена пароля</h2>
-            <p>Пароль можно изменить в любое время. Ограничений на частоту смены нет.</p>
-            <p class="warning-notice" id="profilePasswordWarning" role="status" hidden>Пароль не менялся 60 дней или больше. Рекомендуем обновить его в профиле.</p>
             <label class="access-field">Текущий пароль<span class="password-input"><input id="profileCurrentPassword" name="current_password" type="password" autocomplete="current-password" maxlength="1024" aria-describedby="profileCurrentPasswordError" required /><button type="button" data-password-toggle="profileCurrentPassword" aria-pressed="false" aria-controls="profileCurrentPassword">Показать</button></span></label>
             <p class="field-error" id="profileCurrentPasswordError" role="alert"></p>
             <label class="access-field">Новый пароль<span class="password-input"><input id="profileNewPassword" name="new_password" type="password" autocomplete="new-password" maxlength="1024" aria-describedby="profilePasswordRules profileNewPasswordError" required /><button type="button" data-password-toggle="profileNewPassword" aria-pressed="false" aria-controls="profileNewPassword">Показать</button></span></label>
             <p class="field-error" id="profileNewPasswordError" role="alert"></p>
             <label class="access-field">Повторите новый пароль<span class="password-input"><input id="profileConfirmPassword" name="confirm_password" type="password" autocomplete="new-password" maxlength="1024" aria-describedby="profileConfirmPasswordError" required /><button type="button" data-password-toggle="profileConfirmPassword" aria-pressed="false" aria-controls="profileConfirmPassword">Показать</button></span></label>
             <p class="field-error" id="profileConfirmPasswordError" role="alert"></p>
-            <ul class="password-rules" id="profilePasswordRules"><li id="profilePasswordRule-length">Минимум 15 символов</li><li id="profilePasswordRule-special">Минимум один спецсимвол</li><li id="profilePasswordRule-different">Отличается от текущего</li><li id="profilePasswordRule-clean">Без пробелов</li></ul>
-            <p class="field-help">Рекомендуем обновлять пароль каждые 60 дней. Это напоминание, а не ограничение доступа.</p>
+            <ul class="password-rules" id="profilePasswordRules"><li id="profilePasswordRule-length">Минимум 15 символов</li><li id="profilePasswordRule-special">Хотя бы один спецсимвол</li><li id="profilePasswordRule-different">Отличается от текущего</li><li id="profilePasswordRule-clean">Без пробелов</li></ul>
+            <p class="field-help">Рекомендуем обновлять пароль каждые 60 дней.</p>
             <p class="success-notice" id="profilePasswordFeedback" role="status"></p>
-            <button class="button primary" id="profilePasswordSubmit" type="submit">Обновить пароль</button>
+            <button class="button primary" id="profilePasswordSubmit" type="submit">Изменить пароль</button>
           </form>
         </div>
       </section>
@@ -345,6 +345,6 @@
 
     <div class="toast" id="toast" role="status" hidden></div>
     <noscript>Для входа в систему включите JavaScript в браузере.</noscript>
-    <script src="/assets/app.js?v=report-versions-20261106-1" type="module"></script>
+    <script src="/assets/app.js?v=admin-review-20261107-1" type="module"></script>
   </body>
 </html>

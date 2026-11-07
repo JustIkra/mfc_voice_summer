@@ -454,7 +454,8 @@ test("admin list escapes login content and never offers protected admin actions"
   const rows=html.split("<tr>");
   assert.equal((rows[1].match(/data-user-action/g)||[]).length,1);
   assert.match(rows[1],/data-user-action="edit"/);
-  assert.equal((rows[2].match(/data-user-action/g)||[]).length,4);
+  assert.equal((rows[2].match(/data-user-action/g)||[]).length,3);
+  assert.doesNotMatch(rows[2],/data-user-action="reset-password"/);
   assert.equal(app.element("#navUsers").hidden,false);
   app.evaluate('access.openUserAction("delete","dummy-admin")');
   assert.equal(app.element("#userDialog").open,false);

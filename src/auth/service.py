@@ -227,7 +227,7 @@ class AuthService:
 
     def reset_password(self, token: str, user_id: str) -> Credentials:
         with self.transactions() as repositories:
-            user = self._managed_user(repositories, token, user_id)
+            user = self._managed_user(repositories, token, user_id, protect_admin=False)
             password = temporary_password()
             user = replace(
                 user,
@@ -253,12 +253,19 @@ class AuthService:
             self._managed_user(repositories, token, user_id)
             repositories.users.delete(user_id)
 
-    def _managed_user(self, repositories: AuthRepositories, token: str, user_id: str) -> User:
+    def _managed_user(
+        self,
+        repositories: AuthRepositories,
+        token: str,
+        user_id: str,
+        *,
+        protect_admin: bool = True,
+    ) -> User:
         self._actor(repositories, token, admin=True, full_access=True)
         user = repositories.users.by_id(user_id)
         if user is None:
             raise AuthError(404, "Пользователь не найден", "user_not_found")
-        if user.role == "admin":
+        if protect_admin and user.role == "admin":
             raise AuthError(403, "Действие недоступно для администратора", "admin_protected")
         return user
 
