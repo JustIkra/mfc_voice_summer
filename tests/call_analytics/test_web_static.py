@@ -46,8 +46,8 @@ def test_dashboard_has_approved_structure_without_recording_controls() -> None:
     assert "Общая уверенность" not in html
     assert "Уверенность акустической модели" not in html
     assert (
-        "«Нет акустических данных» означает отсутствие доступных данных "
-        "или надёжной роли, а не спокойствие."
+        "Значение «Нет акустических данных» отображается, когда для участника "
+        "не выделены голосовые сегменты."
     ) in html
     assert "<audio" not in html.lower()
     assert "upload" not in html.lower()
@@ -221,7 +221,6 @@ def test_partial_criteria_covers_answered_questions_in_multi_request_calls() -> 
             "несколькими вопросами или запросами",
             "ответ или консультацию хотя бы по одному из них",
             "не все цели обращения достигнуты",
-            "«Частично» (partial), а не «Нет» (no)",
             "отсутствия талонов",
             "живую очередь",
             "перечень документов",

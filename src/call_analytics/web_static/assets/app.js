@@ -652,8 +652,7 @@ function renderReport(report, { preserveAudio = false, legacy = false } = {}) {
       ${meta("Файл", (call.recording_filenames || []).join(", ") || "—")}
       ${meta("Очередь", `${call.queue?.name || "—"} · ${call.queue?.extension || "—"}`)}
     </section>
-    ${compatible ? `<p class="report-note">Имя относится к заявителю или владельцу записи и не подтверждает личность владельца голоса.</p>
-    <section class="outcome-grid" aria-label="Результат и эмоциональная оценка">
+    ${compatible ? `<section class="outcome-grid" aria-label="Результат и эмоциональная оценка">
       ${outcome("Эмоциональный окрас диалога", labels[tone], tone, emotional.evidence, emotional.overall)}
       ${outcome("Вопрос решён", labels[resolution], `resolution ${resolution}`, analysis.question_resolved?.evidence)}
     </section>` : legacy ? renderHistoricalAssessments(analysis) : ""}
@@ -661,7 +660,7 @@ function renderReport(report, { preserveAudio = false, legacy = false } = {}) {
     ${renderKeyPoints(analysis.key_points)}
     ${compatible || legacy ? `<section class="report-section emotion-section">
       <h3>Акустические метки голоса</h3>
-      <p class="report-note">Метки звучания голоса показаны отдельно от оценки диалога. Они не измеряют силу эмоции и сами по себе не означают негативный окрас.</p>
+      <p class="report-note">Акустические характеристики звучания голоса по ролям участников разговора.</p>
       ${!compatible && emotional.overall ? `<p>${escapeHtml(emotional.overall)}</p>` : ""}
       ${!compatible && Array.isArray(emotional.evidence) ? `<ul>${emotional.evidence.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>` : ""}
       <div class="emotion-grid">
