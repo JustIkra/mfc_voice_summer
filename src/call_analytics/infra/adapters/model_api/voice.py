@@ -27,6 +27,7 @@ from domain import (
     TranscriptSegment,
     TranscriptWord,
 )
+from domain.transcript import clean_transcript
 
 
 class _VoiceModelClient:
@@ -66,11 +67,13 @@ class VoiceModelTranscriber(_VoiceModelClient, Transcriber):
             raise TranscriberError.connection(str(error)) from error
 
         segments = tuple(self._segment(item) for item in payload.get("segments", ()))
-        return Transcript(
-            recording_id=recording_id,
-            language=str(payload.get("language", "ru")),
-            segments=segments,
-            full_text=" ".join(segment.text for segment in segments).strip(),
+        return clean_transcript(
+            Transcript(
+                recording_id=recording_id,
+                language=str(payload.get("language", "ru")),
+                segments=segments,
+                full_text=" ".join(segment.text for segment in segments).strip(),
+            )
         )
 
     def _segment(self, item: dict[str, Any]) -> TranscriptSegment:

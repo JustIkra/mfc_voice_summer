@@ -8,10 +8,10 @@ a 131072-token context and a 16384-token report budget.
 
 The source replaces client satisfaction with **dialogue emotional assessment**.
 Qwen, domain, SQLite schema 2, API, artifacts and PDF now share this contract.
-These changes have not been deployed or applied to production history. The local
-website consumer now supports the new contract and explicitly marks old production
-data; see [assessment criteria](model-assessment-criteria.md). UI, backend and
-storage still require a coordinated release, not independent deployment.
+Schema 2 is deployed and historical reprocessing is in progress, as recorded by
+the 9 November 2026 production audit. The regression corrections below are source
+changes; deploying them and reprocessing affected calls remain separate operations.
+See [assessment criteria](model-assessment-criteria.md).
 
 `QwenReportGenerator.build_request(dialogue, recording_name)` builds the actual
 request without invoking domain conversion. Use it for raw-response evaluation.
@@ -60,6 +60,22 @@ joy or sincere gratitude beyond an ordinary closing thank-you. Unknown covers
 insufficient meaningful interaction, silence, automated audio, early cutoff or
 technical failure from the start.
 
+Profanity is **not required** for negative. Open indignation, mockery or sarcasm
+at the operator/MFC, accusations of incompetence or uselessness, and conflict
+expressed in the words qualify: «Ох и ответ! Ох и специалисты! Это офигеть просто!»,
+«Что за профанация», «Понятно всё с вами», sarcastic «Ну спасибо, помогли» after a
+refusal, or «они тоже сидят там некомпетентные». An isolated ASR distortion without
+a clear obscene root («жаря не прокатался») is not profanity. A side remark to a
+third party near the phone («Ты ничего не подготовил, а звонишь») does not establish
+aggression toward the operator when the actual conversation is polite and grateful.
+
+Ordinary closings («спасибо», «спасибо большое, до свидания», «всего доброго»)
+remain neutral. Personal, warm or emotional gratitude/praise is positive even when
+SER is predominantly neutral: «Спасибо вам огромное, ангел-хранитель, миленькая моя»,
+«Спасибо, дорогая», «Благодарю вас за исчерпывающую консультацию, за вашу доброту»,
+«Дай Бог вам здоровья/счастья», or repeated sincere gratitude for help. Acoustic
+arrays still preserve the actual SER classes; warmth does not rewrite those labels.
+
 The prompt prohibits psychological explanations and claims of classifier errors,
 false detections, acoustic artifacts or anomalies in overall, evidence and
 summary. Courtesy neither disproves an acoustic angry label nor proves calmness.
@@ -96,6 +112,24 @@ its explanation or a suggestion to call again for the same sole request does not
 alone establish partial assistance. Courtesy alone establishes neither partial nor
 yes. This explicit multi-goal precedence is the user's 6 November amendment.
 
+Before returning JSON, Qwen must check that `question_resolved.value` agrees with
+both `summary` and `question_resolved.evidence`. A clear, complete answer to an
+information question (whether a 14-year-old may collect a passport alone: «да,
+может») is yes. All appointments completed at times agreed with the caller are yes,
+including two bookings tomorrow at 10:50 and 11:00 when today is unavailable.
+
+For a requested service, appointment, status check or lifting a credit self-ban,
+merely reporting that the system/database/service is unavailable is no when no
+other independent question was resolved. A third-party phone number (such as
+Rosreestr), an explanation of refusal or «other services work» alone does not earn
+partial. Partial requires another practical question answered, for example a full
+consultation about a working alternative branch (service, address, hours), or the
+procedure for a live queue/Gosuslugi and requested documents. Do not invent a
+separate information goal from the refusal itself.
+
+Ignore subtitle hallucinations («Продолжение следует...», «Редактор субтитров...»,
+«Субтитры...»); they are not evidence of an interrupted call.
+
 Local generated-request tests cover these instructions and the no/yes/partial
 boundaries. The three production replays 1111884, 1113214 and 1242806 are prepared privately
 with the amended system message and unchanged saved input. Live model validation
@@ -114,9 +148,28 @@ The user message includes synchronized utterances, source SER episode boundaries
 score, distribution, overlap seconds, alignment-quality counts and a precomputed
 `ser_summary`. These are input data, not another output schema.
 
+### ASR cleanup and shared speaker alignment
+
+`clean_transcript()` removes subtitle/credit tails and CJK-only segments/words in
+Russian calls, including CJK text with Unicode punctuation. It preserves valid
+speech before a template tail. The voice adapter and assembler apply text cleanup; the pipeline clips both segments and words to
+`recording.duration` before saving ASR and before report generation, including
+replays of older artifacts. Out-of-range and invalid spans are discarded, crossing
+spans are clipped, and text is rebuilt when words are removed. Zero-width word
+timestamps inside the segment/recording retain their text; a unique diarization
+speaker covering that point is retained, otherwise the speaker stays unknown.
+Without word timing, the segment end is clipped while its surviving text is retained.
+
+The final payload applies the same cleanup defensively and uses the same domain
+`DialogueAssembler` as Qwen. It emits aligned utterances rather than assigning a
+single majority speaker to a whole multi-speaker ASR segment. Fully covered words
+shorter than 50 ms retain their speaker; missing overlap remains unknown. This
+preserves attribution across both consumers but cannot correct erroneous upstream
+diarization or infer words hidden by overlapping voices.
+
 ### Compact intact ASR context
 
-`SynchronizedDialogue` retains the original `TranscriptSegment` objects and detected
+`SynchronizedDialogue` retains the cleaned `TranscriptSegment` objects and detected
 multi-speaker overlap spans without changing word-level assignments or SER windows.
 `original_asr_context()` serializes **only** problematic source segments: more than
 one aligned speaker, an UNKNOWN fragment, or a detected overlap. Clean segments

@@ -3,14 +3,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import timedelta
 from math import isfinite
 
-from domain.diarization import DiarizedSegment, DiarizedTranscript
+from domain.dialogue_assembly import DialogueAssembler
+from domain.diarization import DiarizedTranscript
 from domain.emotion import EmotionAnalysis
 from domain.recording import CallerNameSource, CallRecording
 from domain.report import CallReport, EmotionalAssessment
-from domain.transcript import TimeSpan, Transcript
+from domain.transcript import Transcript, clean_transcript
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,15 +36,17 @@ def build_report_payload(document: FinalReportDocument) -> dict[str, object]:
     source = recording.source_recording
     queue = recording.queue
     operator = recording.operator
+    transcript = clean_transcript(document.transcript, recording.duration)
+    dialogue = DialogueAssembler().assemble(transcript, document.diarized, document.emotions)
     transcript_segments = [
         {
             "start_seconds": segment.span.start.total_seconds(),
             "end_seconds": segment.span.end.total_seconds(),
-            "speaker": _speaker_role(document, segment.span),
+            "speaker": _speaker_role(document, segment.speaker),
             "text": segment.text,
-            "confidence": segment.confidence,
+            "confidence": segment.mean_word_confidence,
         }
-        for segment in document.transcript.segments
+        for segment in dialogue.utterances
     ]
     return {
         "schema_version": 2,
@@ -104,32 +106,14 @@ def build_report_payload(document: FinalReportDocument) -> dict[str, object]:
     }
 
 
-def _speaker_role(document: FinalReportDocument, span: TimeSpan) -> str:
-    speaker = _best_speaker(span, document.diarized.segments)
+def _speaker_role(document: FinalReportDocument, speaker: str | None) -> str:
+    if speaker is None:
+        return "unknown"
     if speaker == document.report.operator_speaker:
         return "operator"
     if speaker == document.report.client_speaker:
         return "client"
     return "unknown"
-
-
-def _best_speaker(span: TimeSpan, segments: tuple[DiarizedSegment, ...]) -> str | None:
-    overlap_by_speaker: dict[str, float] = {}
-    for segment in segments:
-        if segment.speaker is None:
-            continue
-        overlap = _overlap(span, segment.span).total_seconds()
-        if overlap > 0:
-            overlap_by_speaker[segment.speaker] = (
-                overlap_by_speaker.get(segment.speaker, 0.0) + overlap
-            )
-    if not overlap_by_speaker:
-        return None
-    return max(overlap_by_speaker.items(), key=lambda item: item[1])[0]
-
-
-def _overlap(first: TimeSpan, second: TimeSpan) -> timedelta:
-    return max(timedelta(), min(first.end, second.end) - max(first.start, second.start))
 
 
 def historical_emotional_assessment(overall: str) -> EmotionalAssessment:

@@ -188,3 +188,33 @@ def test_new_contract_preserves_emotional_fields_in_domain_conversion() -> None:
     assert report.emotional_assessment.value == "neutral"
     assert report.emotional_assessment.confidence == 0.8
     assert not hasattr(report, "client_satisfaction")
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        "Мат для negative не обязателен",
+        "Ох и ответ! Ох и специалисты!",
+        "Что за профанация",
+        "Понятно всё с вами",
+        "Ну спасибо, помогли",
+        "они тоже сидят там некомпетентные",
+        "жаря не прокатался",
+        "Ты ничего не подготовил, а звонишь",
+        "Спасибо вам огромное, ангел-хранитель",
+        "Спасибо, дорогая",
+        "за исчерпывающую консультацию, за вашу доброту",
+        "Дай Бог вам здоровья/счастья",
+        "даже при преимущественно neutral в SER",
+        "не может противоречить summary",
+        "ребёнок 14 лет",
+        "10:50 и 11:00",
+        "телефон стороннего ведомства",
+        "система/база/услуга сейчас не работает",
+        "Продолжение следует",
+        "не являются признаком обрыва звонка",
+    ],
+)
+def test_audit_regression_instructions_reach_qwen(instruction: str) -> None:
+    system = generator().build_request(dialogue(()), "audit")["messages"][0]["content"]
+    assert instruction in system

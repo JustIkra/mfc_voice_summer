@@ -32,6 +32,7 @@ from domain import (
     JobStatus,
     RecordingId,
 )
+from domain.transcript import clean_transcript
 
 _PORT_ERRORS = (
     CallRecordingSourceError,
@@ -175,6 +176,8 @@ class CallProcessingService(CallProcessingPipeline):
         if stage is JobStage.TRANSCRIBE:
             audio = await self._fetch_audio(recording_id)
             transcript = await self._transcriber.transcribe(recording_id, audio)
+            recording = await self._load_recording(recording_id)
+            transcript = clean_transcript(transcript, recording.duration)
             if not transcript.full_text.strip():
                 raise _EmptyRecordingError
             await self._artifacts.save_transcript(transcript)
@@ -206,11 +209,14 @@ class CallProcessingService(CallProcessingPipeline):
                     "артефакты transcript/diarization/emotion отсутствуют "
                     f"для {recording_id.value}",
                 )
+            recording = await self._load_recording(recording_id)
+            stored_transcript = clean_transcript(stored_transcript, recording.duration)
+            if not stored_transcript.full_text.strip():
+                raise _EmptyRecordingError
             report = await self._report_generator.generate(
                 stored_transcript, stored_diarized, stored_emotion
             )
             if self._final_reports is not None:
-                recording = await self._load_recording(recording_id)
                 return FinalReportDocument(
                     recording=recording,
                     report=report,

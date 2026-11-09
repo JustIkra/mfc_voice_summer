@@ -78,13 +78,14 @@ def _service(
     calls=None,
     final_reports=None,
     workspace=None,
+    report_generator=None,
 ):
     return CallProcessingService(
         source=FakeRecordingSource({RID.value: stereo_blob()}),
         transcriber=transcriber or NoopTranscriber(RID),
         diarizer=NoopDiarizer(),
         emotion_recognizer=NoopEmotionRecognizer(),
-        report_generator=NoopReportGenerator(generated_at=NOW),
+        report_generator=report_generator or NoopReportGenerator(generated_at=NOW),
         jobs=jobs,
         artifacts=artifacts,
         clock=lambda: NOW,
@@ -200,3 +201,61 @@ async def test_success_finalizes_document_and_clears_workspace() -> None:
     assert processed.status is JobStatus.DONE
     assert await final_reports.load_payload(RID) is not None
     assert workspace.cleared == [RID]
+
+
+async def test_pipeline_cleans_asr_before_storage_and_report_replay() -> None:
+    from dataclasses import replace
+
+    from domain import TimeSpan, TranscriptSegment
+
+    class AuditTranscriber(Transcriber):
+        async def transcribe(self, recording_id: RecordingId, audio: AudioBlob) -> Transcript:
+            return Transcript(
+                recording_id,
+                "ru",
+                (
+                    TranscriptSegment(TimeSpan.from_seconds(0, 2), "Здравствуйте"),
+                    TranscriptSegment(TimeSpan.from_seconds(2, 3), "Продолжение следует..."),
+                    TranscriptSegment(TimeSpan.from_seconds(299, 310), "Спасибо"),
+                    TranscriptSegment(TimeSpan.from_seconds(310, 320), "Пока"),
+                ),
+                "Здравствуйте Продолжение следует... Спасибо Пока",
+            )
+
+    class CheckedReportGenerator(NoopReportGenerator):
+        async def generate(self, transcript, diarized, emotions):
+            assert transcript.full_text == "Здравствуйте Спасибо"
+            assert transcript.segments[-1].span.end.total_seconds() == 300
+            return await super().generate(transcript, diarized, emotions)
+
+    jobs, artifacts = InMemoryJobRepository(), InMemoryArtifactStore()
+    service = _service(
+        jobs,
+        artifacts,
+        report_generator=CheckedReportGenerator(NOW),
+        transcriber=AuditTranscriber(),
+        final_reports=InMemoryFinalReportRepository(),
+    )
+    job = await service.enqueue(_recording())
+    job = await service.run_next_stage(job.id)
+    transcript = await artifacts.load_transcript(RID)
+    assert transcript is not None
+    assert transcript.full_text == "Здравствуйте Спасибо"
+    assert transcript.segments[-1].span.end.total_seconds() == 300
+    job = await service.run_next_stage(job.id)
+    job = await service.run_next_stage(job.id)
+    # Emulate a saved artifact from before duration filtering existed.
+    await artifacts.save_transcript(
+        replace(
+            transcript,
+            segments=(
+                *transcript.segments,
+                TranscriptSegment(TimeSpan.from_seconds(310, 320), "Пока"),
+            ),
+            full_text="Здравствуйте Спасибо Пока",
+        )
+    )
+    document = await service._execute(job.next_stage(), RID)
+    assert document is not None
+    assert document.transcript.full_text == "Здравствуйте Спасибо"
+    assert document.transcript.segments[-1].span.end.total_seconds() == 300
