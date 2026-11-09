@@ -118,16 +118,14 @@ test("mismatched server version is rejected without relabeling content or PDF", 
   assert.doesNotMatch(app.element("#downloadPdf").href, /legacy/);
 });
 
-test("selected schema1 preserves original satisfaction and evidence without reclassifying tone", async () => {
+test("selected schema1 renders in original v1 report format without overriding satisfaction", async () => {
   const app = dashboard(); await flush();
   const legacy = reportPayload("legacy", {schema_version:1,analysis:{summary:"Old summary",client_satisfaction:{value:"satisfied",score_1_5:4,evidence:["Old satisfaction evidence"]},question_resolved:{value:"yes",evidence:["Old resolution evidence"]},emotional_assessment:{overall:"Old acoustic description",client_emotions:["angry"],evidence:["Old acoustic evidence"]}}});
   app.setDataHandler((url) => url.includes("/report") ? reportReply(url.endsWith("legacy") ? legacy : reportPayload("current")) : null);
   await app.evaluate('openReport("schema1")'); await app.evaluate('selectReportVersion("legacy")');
   const html = app.element("#reportContent").innerHTML;
-  assert.match(html, /Удовлетворённость клиента/);
-  assert.match(html, /4\/5/);
-  for (const text of ["Old summary", "Old satisfaction evidence", "Old resolution evidence", "Old acoustic description", "Old acoustic evidence"]) assert.ok(html.includes(text));
-  assert.doesNotMatch(html, /Эмоциональный окрас диалога|Уверенность|\d+%/);
+  for (const text of ["Эмоция клиента", "Позитивно", "Вопрос решён", "Да", "Итог разговора", "Old summary", "Эмоциональный окрас", "Old acoustic description", "Раздражение"]) assert.ok(html.includes(text));
+  assert.doesNotMatch(html, /Удовлетворённость клиента|Историческое описание|Акустические метки голоса|4\/5|Эмоциональный окрас диалога|Уверенность|\d+%/);
 });
 
 test("retaining the same audio player updates report body without reinitializing playback", async () => {
@@ -298,14 +296,18 @@ test("report keeps the two evidence sets with their own assessments and no score
   assert.ok(html.indexOf("РЕЗУЛЬТАТ") > html.indexOf("Вопрос решён"));
 });
 
-test("legacy reports and summary remain explicitly unavailable as new assessments", async () => {
+test("legacy reports render original v1 layout while old summary remains explicitly flagged", async () => {
   const app = dashboard();
   await flush();
   app.evaluate('initializeAudioPlayer = () => {}; renderReport({schema_version:1,analysis:{satisfaction:"negative",emotional_assessment:{client_emotions:["angry"]},summary:"Старое описание"}});');
   const html = app.element("#reportContent").innerHTML;
-  assert.match(html, /Исторический отчёт/);
+  assert.match(html, /Эмоция клиента/);
+  assert.match(html, /Негативно/);
+  assert.match(html, /Итог разговора/);
   assert.match(html, /Старое описание/);
-  assert.doesNotMatch(html, /Негативно|Гнев|class="outcome-card"/);
+  assert.match(html, /Эмоциональный окрас/);
+  assert.match(html, /Раздражение/);
+  assert.doesNotMatch(html, /Удовлетворённость клиента|Историческое описание|Акустические метки голоса/);
   app.evaluate('state.summary = {total_calls:10,resolved_calls:5,satisfaction:{neutral:10}}; renderSummary();');
   assert.equal(app.element("#countNeutral").textContent, "—");
   assert.equal(app.element("#contractNotice").hidden, false);

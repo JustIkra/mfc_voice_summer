@@ -41,6 +41,18 @@ const emotionLabels = {
   sad: "Грусть",
 };
 
+const legacyEmotionLabels = {
+  neutral: "Спокойствие",
+  happy: "Позитив",
+  positive: "Позитив",
+  other: "Другая категория",
+  angry: "Раздражение",
+  sad: "Грусть",
+  fearful: "Тревога",
+  disgusted: "Недовольство",
+  surprised: "Удивление",
+};
+
 const nodes = {
   form: document.querySelector("#filterForm"),
   dateFrom: document.querySelector("#dateFrom"),
@@ -637,12 +649,12 @@ function renderReport(report, { preserveAudio = false, legacy = false } = {}) {
   const compatible = report.schema_version === 2;
   const emotional = analysis.emotional_assessment || {};
   const tone = emotionalValue(emotional.value);
+  const legacyTone = legacySatisfactionValue(analysis);
   const resolution = resolutionValue(analysis.question_resolved?.value);
   const review = reviewStatus(analysis.question_resolved?.confidence, emotional.confidence);
   const transcript = report.transcript?.segments || [];
   document.querySelector("#reportTitle").textContent = `Звонок ${call.id || ""}`;
   const html = `
-    ${!compatible ? '<p class="contract-notice">Исторический отчёт: прежний формат оценки. Новые эмоциональные показатели недоступны; PDF также содержит прежний отчёт.</p>' : ""}
     ${compatible ? renderReview(review) : ""}
     <section class="report-meta">
       ${meta("Оператор", `${operator.name || "—"} · ID ${operator.id || "—"} · ${operator.extension || "—"}`)}
@@ -655,19 +667,24 @@ function renderReport(report, { preserveAudio = false, legacy = false } = {}) {
     ${compatible ? `<section class="outcome-grid" aria-label="Результат и эмоциональная оценка">
       ${outcome("Эмоциональный окрас диалога", labels[tone], tone, emotional.evidence, emotional.overall)}
       ${outcome("Вопрос решён", labels[resolution], `resolution ${resolution}`, analysis.question_resolved?.evidence)}
-    </section>` : legacy ? renderHistoricalAssessments(analysis) : ""}
-    <section class="report-section"><h3>${compatible ? "Итог разговора" : "Историческое описание"}</h3><p>${escapeHtml(analysis.summary || "Нет данных")}</p></section>
-    ${renderKeyPoints(analysis.key_points)}
-    ${compatible || legacy ? `<section class="report-section emotion-section">
+    </section>` : renderHistoricalAssessments(legacyTone, resolution)}
+    <section class="report-section"><h3>Итог разговора</h3><p>${escapeHtml(analysis.summary || "Нет данных")}</p></section>
+    ${compatible ? renderKeyPoints(analysis.key_points) : ""}
+    ${compatible ? `<section class="report-section emotion-section">
       <h3>Акустические метки голоса</h3>
       <p class="report-note">Акустические характеристики звучания голоса по ролям участников разговора.</p>
-      ${!compatible && emotional.overall ? `<p>${escapeHtml(emotional.overall)}</p>` : ""}
-      ${!compatible && Array.isArray(emotional.evidence) ? `<ul>${emotional.evidence.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>` : ""}
       <div class="emotion-grid">
         ${renderEmotionRole("Клиент", emotional.client_emotions)}
         ${renderEmotionRole("Оператор", emotional.operator_emotions)}
       </div>
-    </section>` : ""}
+    </section>` : `<section class="report-section emotion-section">
+      <h3>Эмоциональный окрас</h3>
+      <p class="emotion-overall">${escapeHtml(emotional.overall || "Эмоциональный окрас не определён")}</p>
+      <div class="emotion-grid">
+        ${renderEmotionRole("Клиент", emotional.client_emotions, true)}
+        ${renderEmotionRole("Оператор", emotional.operator_emotions, true)}
+      </div>
+    </section>`}
     <section class="report-section"><h3>Расшифровка</h3><div class="transcript">${transcript.map(renderTranscript).join("") || '<div class="empty">Расшифровка отсутствует.</div>'}</div></section>`;
   const player = nodes.reportContent.querySelector(".recording-player");
   const audio = player?.querySelector("audio");
@@ -687,14 +704,23 @@ function renderKeyPoints(points) {
     ? `<section class="report-section"><h3>Ключевые моменты</h3><ul>${points.map((point) => `<li>${escapeHtml(point)}</li>`).join("")}</ul></section>` : "";
 }
 
-function renderHistoricalAssessments(analysis) {
-  const satisfaction = analysis.client_satisfaction;
-  const oldLabels = { satisfied: "Удовлетворён", neutral: "Нейтрально", dissatisfied: "Не удовлетворён", unknown: "Не определено" };
-  const score = Number.isInteger(satisfaction?.score_1_5) && satisfaction.score_1_5 >= 1 && satisfaction.score_1_5 <= 5 ? ` · ${satisfaction.score_1_5}/5` : "";
-  return `<section class="outcome-grid" aria-label="Оценки старого отчёта">
-    ${satisfaction ? outcome("Удовлетворённость клиента · старый отчёт", `${oldLabels[satisfaction.value] || "Не определено"}${score}`, "unknown", satisfaction.evidence) : ""}
-    ${analysis.question_resolved ? outcome("Вопрос решён · старый отчёт", labels[resolutionValue(analysis.question_resolved.value)], `resolution ${resolutionValue(analysis.question_resolved.value)}`, analysis.question_resolved.evidence) : ""}
+function renderHistoricalAssessments(satisfactionTone, resolution) {
+  return `<section class="outcome-grid" aria-label="Результат и эмоциональная оценка">
+    ${legacyOutcome("Эмоция клиента", labels[satisfactionTone] || "Не определено", satisfactionTone)}
+    ${legacyOutcome("Вопрос решён", labels[resolution] || "Не определено", `resolution ${resolution}`)}
   </section>`;
+}
+
+function legacySatisfactionValue(analysis) {
+  const raw = analysis.client_satisfaction?.value || analysis.satisfaction || "unknown";
+  if (raw === "satisfied" || raw === "positive") return "positive";
+  if (raw === "dissatisfied" || raw === "negative") return "negative";
+  if (raw === "neutral") return "neutral";
+  return "unknown";
+}
+
+function legacyOutcome(label, value, className) {
+  return `<article class="outcome-card"><span>${label}</span><strong class="pill ${className}">${escapeHtml(value)}</strong></article>`;
 }
 
 function renderAudioPlayer(audio = {}) {
@@ -763,17 +789,19 @@ function renderTranscript(segment) {
   return `<article class="utterance"><span class="utterance-time">${start}</span><div><strong>${labels[segment.speaker] || "Роль не определена"}</strong><p>${escapeHtml(segment.text || "")}</p></div></article>`;
 }
 
-function renderEmotionRole(title, emotions = []) {
-  const values = [...new Set((Array.isArray(emotions) ? emotions : []).map((value) => emotionLabel(value)))];
+function renderEmotionRole(title, emotions = [], legacy = false) {
+  const values = [...new Set((Array.isArray(emotions) ? emotions : []).map((value) => emotionLabel(value, legacy)))];
+  const emptyLabel = legacy ? "Не определён" : "Нет акустических данных";
   const tags = values.length
     ? values.map((value) => `<span class="emotion-tag">${escapeHtml(value)}</span>`).join("")
-    : '<span class="emotion-tag muted">Нет акустических данных</span>';
+    : `<span class="emotion-tag muted">${emptyLabel}</span>`;
   return `<article class="emotion-role"><strong>${title}</strong><div class="emotion-tags">${tags}</div></article>`;
 }
 
-function emotionLabel(value) {
+function emotionLabel(value, legacy = false) {
   const normalized = String(value || "").trim().toLowerCase();
-  return emotionLabels[normalized] || String(value || "Не определён");
+  const dictionary = legacy ? legacyEmotionLabels : emotionLabels;
+  return dictionary[normalized] || String(value || "Не определён");
 }
 
 function meta(label, value) {
