@@ -7,6 +7,7 @@ from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 
 from call_analytics.infra.adapters.sqlite.database import SqliteDatabase
+from call_analytics.infra.adapters.sqlite.serialization import encode_json
 from call_analytics.service.ports import CallRepository, JobRepository
 from domain import (
     STAGE_ORDER,
@@ -133,7 +134,7 @@ class SqliteCallRepository(CallRepository, JobRepository):
         values = (
             recording.id.value,
             source.acct_id,
-            _json(list(source.filenames)),
+            encode_json(list(source.filenames)),
             queue.extension,
             queue.name,
             recording.started_at.isoformat(),
@@ -148,8 +149,8 @@ class SqliteCallRepository(CallRepository, JobRepository):
             operator.name if operator else None,
             job.status.value,
             sum(job.attempts.values()),
-            _json(_completed_stages(job)),
-            _json(_attempts(job)),
+            encode_json(_completed_stages(job)),
+            encode_json(_attempts(job)),
             job.last_error[0] if job.last_error else None,
             job.last_error[1] if job.last_error else None,
             job.created_at.isoformat(),
@@ -207,7 +208,7 @@ class SqliteCallRepository(CallRepository, JobRepository):
                     (
                         call.id.value,
                         source.acct_id,
-                        _json(list(source.filenames)),
+                        encode_json(list(source.filenames)),
                         call.queue.extension,
                         call.queue.name,
                         call.started_at.isoformat(),
@@ -300,8 +301,8 @@ class SqliteCallRepository(CallRepository, JobRepository):
                 (
                     job.status.value,
                     sum(job.attempts.values()),
-                    _json(_completed_stages(job)),
-                    _json(_attempts(job)),
+                    encode_json(_completed_stages(job)),
+                    encode_json(_attempts(job)),
                     job.last_error[0] if job.last_error else None,
                     job.last_error[1] if job.last_error else None,
                     self._clock().isoformat(),
@@ -413,10 +414,6 @@ def _completed_stages(job: CallProcessingJob) -> list[str]:
 
 def _attempts(job: CallProcessingJob) -> dict[str, int]:
     return {stage.value: job.attempts[stage] for stage in STAGE_ORDER if stage in job.attempts}
-
-
-def _json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 __all__ = ["SqliteCallRepository"]

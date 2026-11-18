@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import cast
 
 from call_analytics.infra.adapters.sqlite.database import SqliteDatabase
 from call_analytics.infra.adapters.sqlite.serialization import (
     compress_payload,
     decompress_payload,
+    encode_json,
 )
 from call_analytics.service.ports import FinalReportRepository
 from domain import (
@@ -149,8 +149,10 @@ class SqliteFinalReportRepository(FinalReportRepository):
                 (
                     job.status.value,
                     sum(job.attempts.values()),
-                    _json([stage.value for stage in STAGE_ORDER if stage in job.completed_stages]),
-                    _json(
+                    encode_json(
+                        [stage.value for stage in STAGE_ORDER if stage in job.completed_stages]
+                    ),
+                    encode_json(
                         {
                             stage.value: job.attempts[stage]
                             for stage in STAGE_ORDER
@@ -186,10 +188,6 @@ class SqliteFinalReportRepository(FinalReportRepository):
         if codec != "zlib":
             raise ValueError(f"unsupported report payload codec {codec}")
         return decompress_payload(bytes(row["payload_compressed"]))
-
-
-def _json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 __all__ = ["SqliteFinalReportRepository"]

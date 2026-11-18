@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from math import floor
+from pathlib import Path
 from typing import Any
 
 from domain import (
@@ -154,18 +155,7 @@ __all__ = [
 ]
 
 
-def render_legacy_report_pdf(payload: dict[str, object]) -> bytes:
-    import html
-    from collections.abc import Mapping
-    from io import BytesIO
-    from pathlib import Path
-
-    from reportlab.lib.styles import ParagraphStyle  # type: ignore[import-untyped]
-    from reportlab.pdfbase import pdfmetrics  # type: ignore[import-untyped]
-    from reportlab.pdfbase.ttfonts import TTFont  # type: ignore[import-untyped]
-    from reportlab.platypus import Paragraph, SimpleDocTemplate  # type: ignore[import-untyped]
-
-    font = "Helvetica"
+def find_report_font() -> str | None:
     for candidate in (
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
@@ -173,9 +163,25 @@ def render_legacy_report_pdf(payload: dict[str, object]) -> bytes:
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
     ):
         if Path(candidate).exists():
-            font = "LegacyReportFont"
-            pdfmetrics.registerFont(TTFont(font, candidate))
-            break
+            return candidate
+    return None
+
+
+def render_legacy_report_pdf(payload: dict[str, object]) -> bytes:
+    import html
+    from collections.abc import Mapping
+    from io import BytesIO
+
+    from reportlab.lib.styles import ParagraphStyle  # type: ignore[import-untyped]
+    from reportlab.pdfbase import pdfmetrics  # type: ignore[import-untyped]
+    from reportlab.pdfbase.ttfonts import TTFont  # type: ignore[import-untyped]
+    from reportlab.platypus import Paragraph, SimpleDocTemplate  # type: ignore[import-untyped]
+
+    font = "Helvetica"
+    candidate = find_report_font()
+    if candidate is not None:
+        font = "LegacyReportFont"
+        pdfmetrics.registerFont(TTFont(font, candidate))
     style = ParagraphStyle("LegacyReport", fontName=font, fontSize=10, leading=14)
     story = [Paragraph("Исходный отчёт", style)]
     labels = {

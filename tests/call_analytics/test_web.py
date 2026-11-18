@@ -11,6 +11,8 @@ from call_analytics.infra.adapters.in_memory import (
     InMemoryDashboardRepository,
     InMemorySyncRunRepository,
 )
+from call_analytics.infra.adapters.reporting import ReportLabReportRenderer
+from call_analytics.report_view import render_legacy_report_pdf
 from call_analytics.service import DashboardService
 from call_analytics.service.dashboard import (
     CallListItem,
@@ -152,6 +154,8 @@ def build_client(archive: RecordingArchive | None = None) -> TestClient:
         reports=FakeFinalReportRepository(),
         sync_runs=InMemorySyncRunRepository(),
         archive=archive or FakeRecordingArchive(),
+        render_current_pdf=ReportLabReportRenderer().render_payload,
+        render_legacy_pdf=render_legacy_report_pdf,
     )
     return TestClient(create_app(lambda: service, clock=lambda: NOW, require_auth=False))
 
@@ -247,15 +251,30 @@ def test_report_exposes_audio_and_range_endpoint(tmp_path: Path) -> None:
         "url": f"/api/calls/{quote(CALL_ID, safe='')}/audio",
         "mime_type": "audio/ogg",
     }
+    full = client.get(report.json()["audio"]["url"])
+    assert full.status_code == 200
+    assert full.content == OGG_BYTES
     assert audio.status_code == 206
     assert audio.headers["content-type"].startswith("audio/ogg")
     assert audio.headers["accept-ranges"] == "bytes"
     assert audio.content == OGG_BYTES[:4]
 
 
+def test_audio_requires_current_report_even_when_archived(tmp_path, monkeypatch) -> None:
+    async def missing_report(self, recording_id):
+        return None
+
+    audio_path = tmp_path / "call.ogg"
+    audio_path.write_bytes(OGG_BYTES)
+    client = build_client(FakeRecordingArchive(audio_path))
+    monkeypatch.setattr(FakeFinalReportRepository, "load_payload", missing_report)
+    assert client.get(f"/api/calls/{CALL_ID}/audio").status_code == 404
+
+
 def test_missing_report_and_invalid_filters_are_explicit() -> None:
     client = build_client()
 
+    assert client.get(f"/api/calls/{CALL_ID}/audio").status_code == 404
     assert client.get("/api/calls/missing/report").status_code == 404
     assert client.get("/api/calls/missing/audio").status_code == 404
     assert (
@@ -390,3 +409,19 @@ def test_legacy_json_and_pdf_keep_original_content(monkeypatch) -> None:
     assert client.get(f"/api/calls/{CALL_ID}/report.pdf?version=legacy").content == (
         b"%PDF-archived-original"
     )
+
+
+def test_stored_pdf_available_when_audio_archive_is_offline(monkeypatch) -> None:
+    async def offline(self, recording_id):
+        raise OSError("audio archive offline")
+
+    async def load_pdf(self, recording_id, version="current"):
+        return b"%PDF-stored"
+
+    monkeypatch.setattr(FakeRecordingArchive, "locate", offline)
+    monkeypatch.setattr(FakeFinalReportRepository, "load_pdf", load_pdf)
+    client = build_client()
+    response = client.get(f"/api/calls/{CALL_ID}/report.pdf")
+    assert response.status_code == 200
+    assert response.content == b"%PDF-stored"
+    assert client.get(f"/api/calls/{CALL_ID}/report.pdf?version=legacy").status_code == 404

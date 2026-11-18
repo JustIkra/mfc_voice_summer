@@ -17,6 +17,8 @@ from call_analytics.infra.adapters.in_memory import (
     InMemoryDashboardRepository,
     InMemorySyncRunRepository,
 )
+from call_analytics.infra.adapters.reporting import ReportLabReportRenderer
+from call_analytics.report_view import render_legacy_report_pdf
 from call_analytics.service import DashboardService
 from call_analytics.service.dashboard import (
     CallListItem,
@@ -272,6 +274,8 @@ def build_preview_backend():
         reports=PreviewReportRepository(),
         sync_runs=InMemorySyncRunRepository(),
         archive=FakeRecordingArchive(),
+        render_current_pdf=ReportLabReportRenderer().render_payload,
+        render_legacy_pdf=render_legacy_report_pdf,
     )
     return create_app(lambda: service, clock=lambda: NOW, require_auth=False)
 

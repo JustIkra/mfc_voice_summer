@@ -149,5 +149,9 @@ in `report_history` with `INSERT OR IGNORE`; later runs retain this first snapsh
 (default `current`). Missing versions return 404; invalid version values return 400.
 The response exposes `report_versions.has_legacy` for the UI switch.
 Historical schema-1 ratings are displayed without conversion to emotional tone.
-Stored PDF bytes are returned when available; otherwise the PDF is rendered from
-the original JSON. The audio recording remains shared between report versions.
+The PDF endpoint delegates to `DashboardService.report_pdf`. The service checks
+that the requested report version exists and returns its stored PDF when available.
+If the PDF is missing, it uses the renderer for that version.
+`ApplicationFactory` supplies both renderers. PDF retrieval does not access the audio archive. Both report versions share the same audio URL.
+The audio endpoint requires a current report and a readable archived recording.
+It returns 404 if either is missing, 200 for the full file, and 206 for a valid byte range.

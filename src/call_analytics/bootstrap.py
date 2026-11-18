@@ -17,6 +17,7 @@ from call_analytics.infra.adapters.model_api import (
     VoiceModelTranscriber,
 )
 from call_analytics.infra.adapters.queue import RabbitMQProcessingQueue
+from call_analytics.infra.adapters.reporting import ReportLabReportRenderer
 from call_analytics.infra.adapters.sqlite import (
     SqliteCallRepository,
     SqliteDashboardRepository,
@@ -25,6 +26,7 @@ from call_analytics.infra.adapters.sqlite import (
     SqliteSyncRunRepository,
 )
 from call_analytics.infra.adapters.transient import FilesystemRecordingWorkspace
+from call_analytics.report_view import render_legacy_report_pdf
 from call_analytics.service import (
     CallProcessingService,
     DashboardService,
@@ -272,6 +274,8 @@ class ApplicationFactory:
             reports=self.final_reports,
             sync_runs=self.sync_runs,
             archive=self.recording_archive,
+            render_current_pdf=ReportLabReportRenderer().render_payload,
+            render_legacy_pdf=render_legacy_report_pdf,
         )
 
     @cached_property

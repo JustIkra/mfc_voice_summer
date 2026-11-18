@@ -3,10 +3,9 @@ from __future__ import annotations
 import html
 from collections.abc import Mapping, Sequence
 from io import BytesIO
-from pathlib import Path
 from typing import Any, cast
 
-from call_analytics.report_view import report_summary_rows, transcript_rows
+from call_analytics.report_view import find_report_font, report_summary_rows, transcript_rows
 from call_analytics.service.ports import ReportRenderer, ReportRendererError
 from domain import (
     CallReport,
@@ -258,15 +257,10 @@ class ReportLabReportRenderer(ReportRenderer):
         return buffer.getvalue()
 
     def _register_font(self, pdfmetrics: Any, ttfont: Any) -> str:
-        for candidate in [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-            "/Library/Fonts/Arial Unicode.ttf",
-            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-        ]:
-            if Path(candidate).exists():
-                pdfmetrics.registerFont(ttfont("ReportFont", candidate))
-                return "ReportFont"
+        candidate = find_report_font()
+        if candidate is not None:
+            pdfmetrics.registerFont(ttfont("ReportFont", candidate))
+            return "ReportFont"
         return "Helvetica"
 
     def _paragraph(self, paragraph_cls: Any, value: Any, style: Any) -> Any:
