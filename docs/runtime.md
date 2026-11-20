@@ -43,6 +43,38 @@ curl --cacert .certs/mfcRootCA.crt --fail --silent --show-error \
 
 Inspect the effective proxy port list and actual container bindings. The sole production web publication must be 443. Verify host listeners directly; a remote timeout does not establish that 8080 is closed. Verify dashboard/API responses, PDF download, audio Range 206 and SSE streaming after a proxy change. Keep audio muted during checks.
 
+## Temporary regression review
+
+The optional `regression-review` Compose service serves only saved originals and
+baseline reports. It shares the production TLS origin and requires an active
+Call Analytics admin session. It does not publish an additional port, query
+Grandstream, or convert OGG. A missing file returns `404`.
+
+Pull the reviewed `main` revision before starting the service. If the production
+checkout has local proxy or Compose changes, reconcile them first; do not replace
+working production configuration with an unreviewed checkout. Apply the reviewed
+proxy configuration and verify it with `nginx -t` before exposing the service.
+
+Set `VOICE_REGRESSION_AUDIO_DIR` and `VOICE_REGRESSION_REPORT_DIR` to the two
+absolute corpus paths and `VOICE_REGRESSION_EXPIRES_AT` to a future Unix timestamp.
+`VOICE_REGRESSION_CASE_LIMIT` defaults to `1` (`case-001`); raise it only after
+verifying the first case and only for the authorized corpus. The corpus mounts
+are read-only. The service runs as UID 0 with all capabilities dropped because
+the source WAV files are root-owned and owner-readable only. Do not broaden
+host filesystem permissions for review.
+
+```sh
+docker compose --profile regression-review config --quiet
+docker compose up -d --no-deps --no-build --pull never regression-review
+```
+
+Check both `/dev/regression/case-001/audio` and `/dev/regression/case-001/report`:
+anonymous requests must return `401`; a valid admin session must receive the
+matching WAV and JSON without caching. Store downloads outside the checkout and
+never share session credentials with reviewers. When review ends, stop only
+`regression-review` and verify both routes return `404`. Expiry also disables
+file delivery even if the service is still running.
+
 ## Rebuild application images
 
 Production builds use the tracked `docker/web/Dockerfile.runtime` through the same
