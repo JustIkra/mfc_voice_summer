@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -177,6 +178,11 @@ async def test_stale_running_recovery_order_uses_call_date(tmp_path, adapter):
             await repository.register(recording, job)
         else:
             await repository.save(job)
+
+    if adapter == "local":
+        mtime = NOW.timestamp()
+        for path in (tmp_path / "jobs").glob("*.json"):
+            os.utime(path, (mtime, mtime))
 
     stale = await repository.list_stale_running(NOW + timedelta(days=10))
 
