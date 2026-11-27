@@ -5,13 +5,9 @@
 о чём говорили, решён ли вопрос и каков эмоциональный окрас диалога.
 Сотрудник работает с журналом звонков, расшифровкой, аудио и PDF через веб-интерфейс.
 
-Текущая модель отчётов — **Inkling 2 Mini, профиль J**, контракт — **Schema v2**.
-Исходники содержат согласованное обновление аналитики, истории отчётов и
-авторизации. Публикация кода в `main` не выполняет deployment или миграцию production.
+Отчёты по моно- и стереозаписям формирует **Inkling 2 Mini** по контракту **Schema v2**.
 
-[Быстрый старт](#быстрый-старт) · [Docker Compose](#промышленный-запуск) ·
-[Конфигурация](#переменные-окружения) · [Документация](#документация) ·
-[История изменений](CHANGELOG.md)
+[Промышленный запуск](#промышленный-запуск) · [Переменные окружения](#переменные-окружения) · [История изменений](CHANGELOG.md)
 
 ## Возможности
 
@@ -44,7 +40,7 @@ flowchart TD
     ASR --> Dialogue[Синхронизированный диалог]
     Pyannote --> Dialogue
     SER --> Dialogue
-    Dialogue --> Inkling[Inkling J: Report v2]
+    Dialogue --> Inkling[Inkling 2 Mini: Report v2]
     Inkling --> DB[(SQLite: отчёты и история)]
     DB --> Web[Web API / PDF]
     Archive --> Web
@@ -57,7 +53,7 @@ flowchart TD
 
 `asr-api`, `diarization-api`, `emotion-api` и `inkling-api` — долгоживущие HTTP-сервисы.
 Worker не запускает модели на каждый звонок. Он объединяет ASR, разметку голосов,
-реальные перекрытия и SER, затем отправляет контекст в Inkling J через строгую JSON Schema.
+реальные перекрытия и SER, затем отправляет контекст в Inkling 2 Mini через строгую JSON Schema.
 Web читает отчёты независимо от RabbitMQ и GPU. `auth-api` хранит пользователей
 и сессии в отдельной БД. В промышленной конфигурации наружу опубликован только HTTPS 443.
 
@@ -104,66 +100,11 @@ Schema v2 заменяет `client_satisfaction` и шкалу 1–5 на эмо
 новый пароль должен отличаться от текущего. Сессии защищены HttpOnly/SameSite
 cookie и CSRF, в HTTPS используется Secure.
 
-## Быстрый старт
-
-Нужны Python 3.12+, [uv](https://docs.astral.sh/uv/) и Node.js с поддержкой `node --test`.
-Для проверки интерфейса модели, GPU и Docker не обязательны.
-
-```sh
-git clone https://github.com/JustIkra/mfc_voice_summer.git
-cd mfc_voice_summer
-uv sync --locked --extra dev
-```
-
-### Синтетические данные без production
-
-Для воспроизводимой проверки `dev_web` используются `httpx.MockTransport`
-и синтетические фикстуры; браузерная логика проверяется отдельными Node-тестами:
-
-```sh
-uv run --no-sync pytest -q tests/call_analytics/test_dev_web.py \
-  tests/call_analytics/test_dev_auth.py tests/call_analytics/test_web.py
-node --test tests/web/*.test.mjs
-```
-
-Фикстуры находятся в `tests/call_analytics/test_web.py`,
-`tests/web/dashboard_fixture.mjs` и `tests/fixtures/`. Они не обращаются к
-production и не требуют реальных учётных данных. `dev_web` не имеет CLI-флага
-с демо-данными: синтетический транспорт передаётся в `create_dev_app(transport=...)`.
-Для интерактивного просмотра синтетического набора:
-
-```sh
-uv run --no-sync python -m tests.fixtures.dev_web_preview
-```
-
-Откройте `http://127.0.0.1:3000/`. Этот preview отключает авторизацию только
-в локальной тестовой сборке; проверки профиля и доступа выполняются тестами выше.
-
-### Интерфейс с read-only прокси к production
-
-В приватном env-файле задайте `VOICE_DEV_UPSTREAM_ORIGIN` (реальный HTTPS origin)
-и один bootstrap-секрет: `VOICE_AUTH_ADMIN_PASSWORD_HASH` либо
-`VOICE_AUTH_ADMIN_INITIAL_PASSWORD`. Установите права `0600` и передайте доверенный CA:
-
-```sh
-uv run --env-file /absolute/private/dev.env python -m call_analytics.dev_web \
-  --ca-file /absolute/path/to/root-ca.crt --port 3000
-```
-
-Откройте `http://127.0.0.1:3000/`. Static-файлы читаются прямо из checkout;
-достаточно обновить страницу. Пользователи, профиль и сессии хранятся локально
-в отдельной `auth.sqlite3`. Локальные cookies и Authorization не передаются upstream.
-Прокси допускает только разрешённые GET/HEAD, сохраняет Range/SSE и запрещает
-удалённые мутации. Он не мигрирует upstream и не подменяет старые отчёты/PDF.
-После включения upstream-auth потребуется настроенный доступ к удалённому API:
-локальная сессия не является production-сессией.
-
 ## Промышленный запуск
 
 Канонический файл — **`compose.yaml`**. Нужны Docker Compose 2.20+, NVIDIA
 Container Toolkit, доступ к UCM, TLS-сертификаты/CA, готовые образы и веса моделей.
 Это offline-конфигурация: автоматического скачивания образов или весов нет.
-`docker-compose.voice.yml` — отдельная конфигурация локальной разработки.
 
 1. Создайте `.env` по [.env.example](.env.example), а `.env.auth` — по
    [.env.auth.example](.env.auth.example); установите обоим права `0600`.
@@ -210,7 +151,6 @@ docker compose up -d --no-build --pull never
 | `VOICE_AUTH_ADMIN_FORCE_CHANGE`, `VOICE_AUTH_SESSION_HOURS` | Первая смена bootstrap-пароля и срок сессии (по умолчанию 12 часов) |
 | `VOICE_AUTH_PUBLIC_ORIGIN`, `VOICE_AUTH_COOKIE_SECURE` | Внешний HTTPS origin и Secure-cookie; Compose принудительно включает Secure |
 | `VOICE_TLS_CERT_FILE`, `VOICE_TLS_KEY_FILE` | Приватные пути сертификата и TLS-ключа для reverse proxy |
-| `VOICE_DEV_UPSTREAM_ORIGIN`, `VOICE_DEV_CA_FILE` | Настраиваемый upstream и CA для локального read-only прокси |
 | `VOICE_BACKFILL_*`, `VOICE_WORKER_*` | Дозаполнение архива, таймауты, watchdog и восстановление worker |
 | `HF_TOKEN`, `MODEL_DEVICE`, `*_NVIDIA_VISIBLE_DEVICES` | Доступ к моделям и распределение GPU |
 
@@ -226,7 +166,7 @@ src/
   call_analytics/
     service/                      Pipeline, sync, worker, dashboard, backfill и порты
     infra/adapters/               UCM, RabbitMQ, модели, SQLite, архив и PDF
-    web.py / dev_web.py            Web API и локальный read-only прокси
+    web.py                        Web API
     web_static/                   Интерфейс без отдельного frontend build
     *_app.py                      Точки запуска worker, sync и backfill
   auth/                           Пользователи, пароли, сессии и Auth API
@@ -252,26 +192,8 @@ uv run --no-sync mypy src
 git diff --check
 ```
 
-Mypy проверяет production-пакеты `src`; исторические pytest-функции не обязаны
-иметь полную аннотацию типов. Тесты проверяют контракты, миграции, очередь,
-авторизацию и поведение UI на синтетических данных. Проверка реального inference
-и смысловой точности Qwen выполняется отдельно; live replay нового правила
-многоцелевого `partial` пока не выполнен.
-
-## Временная проверка звонков
-
-Профиль Compose `regression-review` включается отдельно. В окружении Compose
-задайте `VOICE_REGRESSION_AUDIO_DIR` и `VOICE_REGRESSION_REPORT_DIR` с абсолютными
-путями к каталогам исходных WAV и JSON-отчётов. Укажите срок доступа в
-`VOICE_REGRESSION_EXPIRES_AT` (Unix-время в секундах) и число доступных кейсов
-в `VOICE_REGRESSION_CASE_LIMIT` (от 1 до 250, по умолчанию 1).
-
-При работающих Nginx и auth-api запустите
-`docker compose --profile regression-review up -d --no-deps regression-review`.
-Администратору доступны, например, `/dev/regression/case-001/audio` и
-`/dev/regression/case-001/report` для файлов `case-001.wav` и `case-001.json`.
-По истечении срока маршрут отвечает HTTP 404. Для досрочного закрытия доступа
-выполните `docker compose --profile regression-review stop regression-review`.
+Mypy проверяет пакеты в `src`. Автоматические тесты покрывают контракты,
+миграции, очередь, авторизацию и веб-интерфейс.
 
 ## Доставка на ranghigs и документация
 
