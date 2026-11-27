@@ -308,6 +308,46 @@ services:
       source: ./.certs/mfcRootCA.crt
       target: /etc/nginx/tls/ca.crt
       type: bind
+  regression-review:
+    profiles: [regression-review]
+    image: ${VOICE_WEB_IMAGE:?Set the tested existing web image identity in .env}
+    pull_policy: never
+    entrypoint: [python, -m, uvicorn]
+    command: [regression_audio:from_env, --factory, --host, 0.0.0.0, --port, '8000', --no-access-log]
+    working_dir: /pilot
+    user: '0:0'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 256m
+    cpus: 0.5
+    environment:
+      PYTHONDONTWRITEBYTECODE: '1'
+      VOICE_AUTH_URL: http://auth-api:8104
+      REGRESSION_AUDIO_DIR: /data/audio
+      REGRESSION_REPORT_DIR: /data/report
+      REGRESSION_EXPIRES_AT: ${VOICE_REGRESSION_EXPIRES_AT:-0}
+      REGRESSION_CASE_LIMIT: ${VOICE_REGRESSION_CASE_LIMIT:-1}
+    volumes:
+    - type: bind
+      source: ./src/call_analytics/regression_audio.py
+      target: /pilot/regression_audio.py
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${VOICE_REGRESSION_AUDIO_DIR:-/dev/null}
+      target: /data/audio
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${VOICE_REGRESSION_REPORT_DIR:-/dev/null}
+      target: /data/report
+      read_only: true
+      bind:
+        create_host_path: false
   inkling-api:
     image: ${VOICE_INKLING_IMAGE:?Set the tested CUDA base image for Inkling}
     pull_policy: never

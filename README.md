@@ -258,6 +258,21 @@ Mypy проверяет production-пакеты `src`; исторические 
 и смысловой точности Qwen выполняется отдельно; live replay нового правила
 многоцелевого `partial` пока не выполнен.
 
+## Временная проверка звонков
+
+Профиль Compose `regression-review` включается отдельно. В окружении Compose
+задайте `VOICE_REGRESSION_AUDIO_DIR` и `VOICE_REGRESSION_REPORT_DIR` с абсолютными
+путями к каталогам исходных WAV и JSON-отчётов. Укажите срок доступа в
+`VOICE_REGRESSION_EXPIRES_AT` (Unix-время в секундах) и число доступных кейсов
+в `VOICE_REGRESSION_CASE_LIMIT` (от 1 до 250, по умолчанию 1).
+
+При работающих Nginx и auth-api запустите
+`docker compose --profile regression-review up -d --no-deps regression-review`.
+Администратору доступны, например, `/dev/regression/case-001/audio` и
+`/dev/regression/case-001/report` для файлов `case-001.wav` и `case-001.json`.
+По истечении срока маршрут отвечает HTTP 404. Для досрочного закрытия доступа
+выполните `docker compose --profile regression-review stop regression-review`.
+
 ## Доставка на ranghigs и документация
 
 Для выкладки используйте настроенный Git remote `mfc` через Git Smart HTTP.
