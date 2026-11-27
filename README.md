@@ -31,11 +31,10 @@
 
 Запускайте проект из каталога с [compose.yaml](compose.yaml) на сервере с Docker Compose 2.20+, NVIDIA GPU и NVIDIA Container Toolkit. Сборка рассчитана на автономный запуск: образы должны быть загружены в Docker, веса речевых моделей — в `./model-cache`, а GGUF и CUDA-сборка llama.cpp — доступны на диске сервера.
 
-**1. Подготовьте файлы окружения.** На существующей установке используйте действующие файлы. Для новой установки создайте их из [шаблона приложения](.env.example) и [шаблона авторизации](.env.auth.example):
+**1. Подготовьте `.env`.** На существующей установке используйте действующий файл. Для новой установки скопируйте [шаблон настроек](.env.example).
 
 ```sh
 test -e .env || install -m 600 .env.example .env
-test -e .env.auth || install -m 600 .env.auth.example .env.auth
 ```
 
 **2. Заполните настройки сервера.**
@@ -46,7 +45,7 @@ test -e .env.auth || install -m 600 .env.auth.example .env.auth
 | `.env` · телефония | Адрес API, пользователя, пароль и очередь в `VOICE_GRANDSTREAM_*`. Для синхронизации по расписанию задайте `VOICE_SYNC_ENABLED=yes` и время в `VOICE_SYNC_TIME`. |
 | `.env` · образы и модели | Укажите локальные образы в полях `VOICE_*_IMAGE` шаблона, файл GGUF в `VOICE_INKLING_WEIGHTS` и каталог с `llama-server` в `VOICE_INKLING_RUNTIME_DIR`. |
 | `.env` · RabbitMQ | Задайте `VOICE_RABBITMQ_HOSTNAME` и имя внешнего Docker-тома в `VOICE_RABBITMQ_DATA_VOLUME`. Для новой установки заранее создайте этот том. При обновлении сохраните действующие hostname и том. |
-| `.env.auth` · первый вход | Для новой базы пользователей укажите один секрет: `VOICE_AUTH_ADMIN_PASSWORD_HASH` или `VOICE_AUTH_ADMIN_INITIAL_PASSWORD`. Имя администратора задаётся в `.env` через `VOICE_AUTH_ADMIN_USERNAME`. |
+| `.env` · первый вход | Для новой базы пользователей заполните `VOICE_AUTH_ADMIN_PASSWORD_HASH` или `VOICE_AUTH_ADMIN_INITIAL_PASSWORD`. Заключите значение в одинарные кавычки. Имя администратора задайте в `VOICE_AUTH_ADMIN_USERNAME`. |
 
 **3. Проверьте конфигурацию и запустите сервисы.**
 

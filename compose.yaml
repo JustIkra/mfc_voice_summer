@@ -1,4 +1,7 @@
 name: mfc_voice_summer
+x-no-auth-bootstrap: &no-auth-bootstrap
+  VOICE_AUTH_ADMIN_PASSWORD_HASH: ''
+  VOICE_AUTH_ADMIN_INITIAL_PASSWORD: ''
 networks:
   default:
     name: mfc_voice_summer_default
@@ -16,6 +19,7 @@ services:
     env_file:
     - .env
     environment:
+      <<: *no-auth-bootstrap
       ASR_MODEL: ${ASR_MODEL:-deepdml/faster-whisper-large-v3-turbo-ct2}
       HF_HOME: /models/huggingface
       HF_HUB_DISABLE_XET: '1'
@@ -60,11 +64,11 @@ services:
         SOURCE_REVISION: ${VOICE_SOURCE_REVISION:-unknown}
       network: none
     command: uvicorn auth.web:app --host 0.0.0.0 --port 8104
-    env_file:
-    - ${VOICE_AUTH_ENV_FILE:-.env.auth}
     environment:
       VOICE_AUTH_DB_PATH: /data/db/auth.sqlite3
       VOICE_AUTH_ADMIN_USERNAME: ${VOICE_AUTH_ADMIN_USERNAME:-admin}
+      VOICE_AUTH_ADMIN_PASSWORD_HASH: ${VOICE_AUTH_ADMIN_PASSWORD_HASH:-}
+      VOICE_AUTH_ADMIN_INITIAL_PASSWORD: ${VOICE_AUTH_ADMIN_INITIAL_PASSWORD:-}
       VOICE_AUTH_ADMIN_FORCE_CHANGE: ${VOICE_AUTH_ADMIN_FORCE_CHANGE:-no}
       VOICE_AUTH_COOKIE_SECURE: 'yes'
       VOICE_AUTH_SESSION_HOURS: ${VOICE_AUTH_SESSION_HOURS:-12}
@@ -96,6 +100,7 @@ services:
     env_file:
     - .env
     environment:
+      <<: *no-auth-bootstrap
       VOICE_ARCHIVE_BITRATE: ${VOICE_ARCHIVE_BITRATE:-24k}
       VOICE_ARCHIVE_DIR: /data/recordings
       VOICE_ARCHIVE_RESERVE_BYTES: ${VOICE_ARCHIVE_RESERVE_BYTES:-2147483648}
@@ -141,6 +146,7 @@ services:
     env_file:
     - .env
     environment:
+      <<: *no-auth-bootstrap
       DIARIZATION_MODEL: ${DIARIZATION_MODEL:-pyannote/speaker-diarization-community-1}
       HF_HOME: /models/huggingface
       HF_HUB_DISABLE_XET: '1'
@@ -190,6 +196,7 @@ services:
     env_file:
     - .env
     environment:
+      <<: *no-auth-bootstrap
       HF_HOME: /models/huggingface
       HF_HUB_DISABLE_XET: '1'
       HF_HUB_ENABLE_HF_TRANSFER: '0'
@@ -241,6 +248,7 @@ services:
     env_file:
     - .env
     environment:
+      <<: *no-auth-bootstrap
       VOICE_ARCHIVE_BITRATE: ${VOICE_ARCHIVE_BITRATE:-24k}
       VOICE_ARCHIVE_DIR: /data/recordings
       VOICE_ARCHIVE_RESERVE_BYTES: ${VOICE_ARCHIVE_RESERVE_BYTES:-2147483648}
@@ -430,6 +438,7 @@ services:
     env_file:
     - .env
     environment:
+      <<: *no-auth-bootstrap
       VOICE_ARCHIVE_BITRATE: ${VOICE_ARCHIVE_BITRATE:-24k}
       VOICE_ARCHIVE_DIR: /data/recordings
       VOICE_ARCHIVE_RESERVE_BYTES: ${VOICE_ARCHIVE_RESERVE_BYTES:-2147483648}
@@ -484,6 +493,7 @@ services:
     env_file:
     - .env
     environment:
+      <<: *no-auth-bootstrap
       VOICE_ASR_URL: http://asr-api:8100
       VOICE_CONTAINER_STAGING_DIR: /data/staging
       VOICE_DB_PATH: /data/db/call-analytics.sqlite3
