@@ -29,14 +29,34 @@
 
 ## Быстрый старт
 
-Чтобы познакомиться с обработкой звонка из исходников, запустите интеграционный тест в рабочей копии **на сервере проекта**. Понадобятся Python 3.12+, uv и FFmpeg. Тест создаёт короткие WAV в памяти и поднимает тестовый HTTP-сервис с ответами моделей.
+Запускайте проект из каталога с [compose.yaml](compose.yaml) на сервере с Docker Compose 2.20+, NVIDIA GPU и NVIDIA Container Toolkit. Сборка рассчитана на автономный запуск: образы должны быть загружены в Docker, веса речевых моделей — в `./model-cache`, а GGUF и CUDA-сборка llama.cpp — доступны на диске сервера.
+
+**1. Подготовьте файлы окружения.** На существующей установке используйте действующие файлы. Для новой установки создайте их из [шаблона приложения](.env.example) и [шаблона авторизации](.env.auth.example):
 
 ```sh
-uv sync --locked --extra dev
-uv run --no-sync pytest -q tests/call_analytics/infra/adapters/test_channel_report_pipeline.py
+test -e .env || install -m 600 .env.example .env
+test -e .env.auth || install -m 600 .env.auth.example .env.auth
 ```
 
-В тесте можно проследить три характерных случая: одновременную речь на двух каналах, молчание оператора и старую монозапись.
+**2. Заполните настройки сервера.**
+
+| Файл | Что указать |
+| --- | --- |
+| `.env` · HTTPS | Внешний адрес в `VOICE_AUTH_PUBLIC_ORIGIN`, пути к сертификату и ключу в `VOICE_TLS_CERT_FILE` и `VOICE_TLS_KEY_FILE`. Корневой сертификат должен быть доступен по пути `./.certs/mfcRootCA.crt`. |
+| `.env` · телефония | Адрес API, пользователя, пароль и очередь в `VOICE_GRANDSTREAM_*`. Для синхронизации по расписанию задайте `VOICE_SYNC_ENABLED=yes` и время в `VOICE_SYNC_TIME`. |
+| `.env` · образы и модели | Укажите локальные образы в полях `VOICE_*_IMAGE` шаблона, файл GGUF в `VOICE_INKLING_WEIGHTS` и каталог с `llama-server` в `VOICE_INKLING_RUNTIME_DIR`. |
+| `.env` · RabbitMQ | Задайте `VOICE_RABBITMQ_HOSTNAME` и имя внешнего Docker-тома в `VOICE_RABBITMQ_DATA_VOLUME`. Для новой установки заранее создайте этот том. При обновлении сохраните действующие hostname и том. |
+| `.env.auth` · первый вход | Для новой базы пользователей укажите один секрет: `VOICE_AUTH_ADMIN_PASSWORD_HASH` или `VOICE_AUTH_ADMIN_INITIAL_PASSWORD`. Имя администратора задаётся в `.env` через `VOICE_AUTH_ADMIN_USERNAME`. |
+
+**3. Проверьте конфигурацию и запустите сервисы.**
+
+```sh
+docker compose --env-file .env config --quiet &&
+  docker compose --env-file .env up -d --no-build --pull never
+docker compose ps
+```
+
+Когда сервисы моделей перейдут в состояние `healthy`, откройте HTTPS-адрес из `VOICE_AUTH_PUBLIC_ORIGIN`. По пути `/health` должен вернуться HTTP 200, а по основному адресу — форма входа для новой сессии.
 
 ## Путеводитель по коду
 
