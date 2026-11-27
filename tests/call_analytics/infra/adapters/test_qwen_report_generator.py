@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from call_analytics.infra.adapters.model_api import QwenReportGenerator, extract_json_object
+from call_analytics.infra.adapters.model_api import InklingReportGenerator, extract_json_object
 from call_analytics.service import DialogueAssembler
 from domain import (
     DiarizedSegment,
@@ -78,9 +78,9 @@ async def test_qwen_report_uses_schema_and_preserves_dialogue_and_generation_set
             ]
         }
 
-    generator = QwenReportGenerator(
-        base_url="http://qwen.local/v1",
-        model="qwen3.8-27b",
+    generator = InklingReportGenerator(
+        base_url="http://inkling.local/v1",
+        model="inkling",
         clock=lambda: NOW,
         assembler=DialogueAssembler(),
         post_json=fake_post_json,
@@ -196,7 +196,7 @@ async def test_qwen_report_uses_schema_and_preserves_dialogue_and_generation_set
     assert '"risks"' not in prompt
     assert '"recommendations"' not in prompt
     assert captured["payload"]["max_tokens"] == 16384
-    assert captured["payload"]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert captured["payload"]["chat_template_kwargs"] == {"reasoning_effort": "low"}
     assert captured["payload"].get("reasoning_effort") is None
     assert captured["timeout"] == 600
     assert report.satisfaction is Satisfaction.POSITIVE

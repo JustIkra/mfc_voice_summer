@@ -308,79 +308,49 @@ services:
       source: ./.certs/mfcRootCA.crt
       target: /etc/nginx/tls/ca.crt
       type: bind
-  qwen-api:
-    command:
-    - /models/qwen3.8-27b-fp8
-    - --served-model-name
-    - ${VOICE_QWEN_MODEL:-qwen3.8-27b}
-    - --tensor-parallel-size
-    - '1'
-    - --gpu-memory-utilization
-    - ${VOICE_QWEN_GPU_MEMORY_UTILIZATION:-0.80}
-    - --max-model-len
-    - ${VOICE_QWEN_MAX_MODEL_LEN:-131072}
-    - --max-num-seqs
-    - '1'
-    - --max-num-batched-tokens
-    - '4096'
-    - --dtype
-    - auto
-    - --kv-cache-dtype
-    - fp8
-    - --calculate-kv-scales
-    - --language-model-only
-    - --reasoning-parser
-    - qwen3
+  inkling-api:
+    image: ${VOICE_INKLING_IMAGE:?Set the tested CUDA base image for Inkling}
+    pull_policy: never
+    restart: unless-stopped
+    entrypoint: /runtime/llama-server
+    command: ["-m", "/weights/model.gguf", "--alias", "${VOICE_INKLING_MODEL:-inkling}", "-c", "81920", "-ngl", "999", "-np", "1", "-t", "4", "--host", "0.0.0.0", "--port", "8080", "--no-warmup", "--jinja"]
+    user: "0:16582"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp:size=256m]
+    cpus: 5
+    mem_limit: 26g
+    pids_limit: 200
     deploy:
       resources:
         reservations:
           devices:
           - driver: nvidia
-            device_ids:
-            - '0'
-            capabilities:
-            - gpu
-    env_file:
-    - .env
+            device_ids: ["0"]
+            capabilities: [gpu]
     environment:
-      HF_HOME: /root/.cache/huggingface
-      HF_HUB_DISABLE_XET: '1'
-      HF_HUB_ENABLE_HF_TRANSFER: '0'
-      HUGGINGFACE_HUB_CACHE: /root/.cache/huggingface/hub
-      NCCL_P2P_DISABLE: '1'
-      NVIDIA_VISIBLE_DEVICES: '0'
-      VLLM_LOGGING_LEVEL: ${VOICE_QWEN_LOGGING_LEVEL:-INFO}
-      HF_HUB_OFFLINE: '1'
-      TRANSFORMERS_OFFLINE: '1'
-    expose:
-    - '8000'
-    healthcheck:
-      interval: 15s
-      retries: 120
-      start_period: 60s
-      test:
-      - CMD
-      - python3
-      - -c
-      - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',
-        timeout=5)
-      timeout: 10s
-    image: ${VOICE_QWEN_IMAGE:?Set the tested vLLM image digest in .env}
-    ipc: host
-    networks:
-      default: null
-    pull_policy: never
-    restart: unless-stopped
-    shm_size: 16gb
+      LD_LIBRARY_PATH: /runtime:/opt/conda/lib:/opt/conda/lib/python3.11/site-packages/nvidia/cublas/lib:/opt/conda/lib/python3.11/site-packages/nvidia/cuda_runtime/lib:/usr/local/nvidia/lib64
+    expose: ["8080"]
     volumes:
-    - source: ${VOICE_QWEN_HF_CACHE:-./model-cache/huggingface}
-      target: /root/.cache/huggingface
-      type: bind
-    - read_only: true
-      source: ./model-cache/qwen3.8-27b-fp8/${VOICE_QWEN_REVISION:?Set the verified
-        model revision in .env}
-      target: /models/qwen3.8-27b-fp8
-      type: bind
+    - type: bind
+      source: ${VOICE_INKLING_RUNTIME_DIR:-/var/lib/mfc-inkling/runtime}
+      target: /runtime
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${VOICE_INKLING_WEIGHTS:-/var/lib/mfc-inkling/Inkling-2-Mini-UD-Q4_K_M.gguf}
+      target: /weights/model.gguf
+      read_only: true
+      bind:
+        create_host_path: false
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5)"]
+      interval: 10s
+      timeout: 6s
+      retries: 18
+      start_period: 60s
   rabbitmq:
     hostname: ${VOICE_RABBITMQ_HOSTNAME:?Set the existing RabbitMQ hostname in .env}
     volumes:
@@ -426,9 +396,9 @@ services:
       VOICE_DB_PATH: /data/db/call-analytics.sqlite3
       VOICE_AUTH_URL: http://auth-api:8104
       VOICE_AUTH_REQUIRED: 'yes'
-      VOICE_QWEN_BASE_URL: http://qwen-api:8000/v1
-      VOICE_QWEN_MODEL: ${VOICE_QWEN_MODEL:-qwen3.8-27b}
-      VOICE_QWEN_REPORT_MAX_TOKENS: ${VOICE_QWEN_REPORT_MAX_TOKENS:-16384}
+      VOICE_INKLING_BASE_URL: http://inkling-api:8080/v1
+      VOICE_INKLING_MODEL: ${VOICE_INKLING_MODEL:-inkling}
+      VOICE_INKLING_REPORT_MAX_TOKENS: ${VOICE_INKLING_REPORT_MAX_TOKENS:-16384}
     expose:
     - '8000'
     extra_hosts:
@@ -468,7 +438,7 @@ services:
       rabbitmq:
         condition: service_healthy
         required: true
-      qwen-api:
+      inkling-api:
         condition: service_healthy
         required: true
     env_file:
@@ -479,8 +449,8 @@ services:
       VOICE_DB_PATH: /data/db/call-analytics.sqlite3
       VOICE_DIARIZATION_URL: http://diarization-api:8100
       VOICE_EMOTION_URL: http://emotion-api:8100
-      VOICE_QWEN_BASE_URL: http://qwen-api:8000/v1
-      VOICE_QWEN_MODEL: ${VOICE_QWEN_MODEL:-qwen3.8-27b}
+      VOICE_INKLING_BASE_URL: http://inkling-api:8080/v1
+      VOICE_INKLING_MODEL: ${VOICE_INKLING_MODEL:-inkling}
       VOICE_RABBITMQ_PRIORITY_ENABLED: ${VOICE_RABBITMQ_PRIORITY_ENABLED:-no}
       VOICE_RABBITMQ_QUEUE: ${VOICE_RABBITMQ_QUEUE:-voice.recordings}
       VOICE_RABBITMQ_URL: amqp://guest:guest@rabbitmq/
@@ -490,7 +460,7 @@ services:
       VOICE_WORKER_STALE_AFTER_SECONDS: ${VOICE_WORKER_STALE_AFTER_SECONDS:-1800}
       VOICE_WORKER_STALE_MAX_ATTEMPTS: ${VOICE_WORKER_STALE_MAX_ATTEMPTS:-8}
       VOICE_WORKER_WATCHDOG_INTERVAL_SECONDS: ${VOICE_WORKER_WATCHDOG_INTERVAL_SECONDS:-60}
-      VOICE_QWEN_REPORT_MAX_TOKENS: ${VOICE_QWEN_REPORT_MAX_TOKENS:-16384}
+      VOICE_INKLING_REPORT_MAX_TOKENS: ${VOICE_INKLING_REPORT_MAX_TOKENS:-16384}
     extra_hosts:
     - host.docker.internal:host-gateway
     image: ${VOICE_WORKER_IMAGE:?Set the existing worker image identity in .env}

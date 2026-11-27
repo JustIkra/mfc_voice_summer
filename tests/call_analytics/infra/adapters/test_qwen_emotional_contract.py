@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from call_analytics.infra.adapters.model_api.qwen import REPORT_JSON_SCHEMA, QwenReportGenerator
+from call_analytics.infra.adapters.model_api.inkling import REPORT_JSON_SCHEMA, InklingReportGenerator
 from call_analytics.service import DialogueAssembler
 from domain import (
     DialogueQuality,
@@ -43,8 +43,8 @@ def dialogue(*episodes: tuple[EmotionEpisode, ...]) -> SynchronizedDialogue:
     )
 
 
-def generator() -> QwenReportGenerator:
-    return QwenReportGenerator("http://qwen.local/v1", "qwen", lambda: NOW, DialogueAssembler())
+def generator() -> InklingReportGenerator:
+    return InklingReportGenerator("http://inkling.local/v1", "inkling", lambda: NOW, DialogueAssembler())
 
 
 def test_schema_has_one_emotional_assessment_without_satisfaction() -> None:
@@ -101,9 +101,9 @@ def test_empty_ser_does_not_imply_neutral_or_divide_by_zero() -> None:
 def test_request_preserves_settings_and_shows_source_spans_and_ser_semantics() -> None:
     source = dialogue((episode(0.1234, 2.5678, "SPEAKER_00", EmotionLabel.ANGRY),))
     request = generator().build_request(source, "test")
-    assert request["temperature"] == 0.1
+    assert request["temperature"] == 1.0
     assert request["max_tokens"] == 16384
-    assert request["chat_template_kwargs"] == {"enable_thinking": False}
+    assert request["chat_template_kwargs"] == {"reasoning_effort": "low"}
     assert request["response_format"]["json_schema"]["schema"] == REPORT_JSON_SCHEMA
     user = request["messages"][1]["content"]
     assert "ser_summary" in user
@@ -179,7 +179,7 @@ def test_offline_controls_build_current_request_without_dropping_dialogue(index:
         assert text in request["messages"][1]["content"]
     assert "приоритет над no" in request["messages"][0]["content"]
     assert request["response_format"]["json_schema"]["schema"] == REPORT_JSON_SCHEMA
-    assert request["chat_template_kwargs"] == {"enable_thinking": False}
+    assert request["chat_template_kwargs"] == {"reasoning_effort": "low"}
 
 
 def test_new_contract_preserves_emotional_fields_in_domain_conversion() -> None:

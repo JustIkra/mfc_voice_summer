@@ -22,3 +22,7 @@ model-cache/
 
 .certs/
 .certs
+
+# Markdown documentation stays local except at the project root.
+*.[mM][dD]
+!/*.[mM][dD]

@@ -105,14 +105,42 @@ REPORT_JSON_SCHEMA: dict[str, Any] = {
 def extract_json_object(message: dict[str, Any]) -> dict[str, Any]:
     content = message.get("content")
     if not isinstance(content, str):
-        raise ValueError(f"Qwen response does not contain final JSON fields={sorted(message)}")
+        raise ValueError(f"Inkling response does not contain final JSON fields={sorted(message)}")
     match = re.search(r"\{.*\}", content, flags=re.S)
     if not match:
-        raise ValueError(f"Qwen response does not contain final JSON fields={sorted(message)}")
+        raise ValueError(f"Inkling response does not contain final JSON fields={sorted(message)}")
     return cast(dict[str, Any], json.loads(match.group(0)))
 
 
-class QwenReportGenerator(ReportGenerator):
+class InklingReportGenerator(ReportGenerator):
+    report_schema = REPORT_JSON_SCHEMA
+    role_instructions = (
+        "Роли: SPEAKER_00/SPEAKER_01 — технические метки diarization, не роли.\n"
+        "client_speaker/operator_speaker определяй по общему смыслу всего диалога:\n"
+        "кто обращается за услугой, а кто консультирует и проверяет записи от МФЦ.\n"
+        "Не назначай роли по номеру спикера или шаблонным словам. При недостатке\n"
+        "данных ставь unknown. Один установленный спикер не может иметь обе роли."
+    )
+
+    attribution_instructions = textwrap.dedent(
+        """
+                    original_asr_segments содержит только исходные цельные фразы ASR с
+                    неоднозначной атрибуцией/разрывами, без пословного разрезания диаризацией.
+                    Чистые фразы уже есть в диалоге ниже и не дублируются. При отсутствии
+                    проблемных фрагментов список пуст. Используй исходные фразы для смысла,
+                    отрицаний и завершённости. Реплики со speaker ниже — техническая атрибуция, не
+                    гарантированная запись отдельных голосов. При смене speaker или UNKNOWN
+                    внутри одного ASR-сегмента атрибуция может быть неоднозначной: не приписывай
+                    короткий обрывок другому человеку только по технической метке и не используй
+                    его как достоверную цитату оператора/клиента. UNKNOWN «не» нельзя терять.
+                    detected_overlap_spans — интервалы одновременных разных speaker, если они
+                    доступны в исходной диаризации. Смена speaker сама по себе не доказывает
+                    реальное наложение голосов; пустой список тоже не доказывает его отсутствие
+                    при exclusive-разметке. Наложение — признак неопределённости, не доказательство
+                    конкретного действия и не разрешение додумывать неслышимые слова.
+        """
+    ).strip()
+
     def __init__(
         self,
         base_url: str,
@@ -158,17 +186,23 @@ class QwenReportGenerator(ReportGenerator):
         return {
             "model": self._model,
             "messages": self._messages(dialogue, recording_name),
-            "temperature": 0.1,
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "top_k": 20,
+            "min_p": 0.0,
+            "presence_penalty": 0.0,
+            "frequency_penalty": 0.0,
+            "repetition_penalty": 1.0,
             "max_tokens": self._max_tokens,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
                     "name": "call_report",
                     "strict": True,
-                    "schema": REPORT_JSON_SCHEMA,
+                    "schema": self.report_schema,
                 },
             },
-            "chat_template_kwargs": {"enable_thinking": False},
+            "chat_template_kwargs": {"reasoning_effort": "low"},
         }
 
     def _messages(
@@ -190,11 +224,7 @@ class QwenReportGenerator(ReportGenerator):
                     Не выдумывай факты, цитаты, мотивы и эмоциональные состояния. Контекстный
                     вывод отделяй от дословно подтверждённого факта.
 
-                    Роли: SPEAKER_00/SPEAKER_01 — технические метки diarization, не роли.
-                    client_speaker/operator_speaker определяй по общему смыслу всего диалога:
-                    кто обращается за услугой, а кто консультирует и проверяет записи от МФЦ.
-                    Не назначай роли по номеру спикера или шаблонным словам. При недостатке
-                    данных ставь unknown. Один установленный спикер не может иметь обе роли.
+                    {role_instructions}
                     caller_name — явно названное имя/ФИО заявителя или владельца записи,
                     к которой относится обращение. Если клиент сам называет ФИО для отмены,
                     проверки или оформления этой записи либо подтверждает названное оператором
@@ -263,20 +293,7 @@ class QwenReportGenerator(ReportGenerator):
                     «Субтитры...» не являются признаком обрыва звонка. Игнорируй их при оценке
                     завершённости и исхода; оценивай только содержательный разговор.
 
-                    original_asr_segments содержит только исходные цельные фразы ASR с
-                    неоднозначной атрибуцией/разрывами, без пословного разрезания диаризацией.
-                    Чистые фразы уже есть в диалоге ниже и не дублируются. При отсутствии
-                    проблемных фрагментов список пуст. Используй исходные фразы для смысла,
-                    отрицаний и завершённости. Реплики со speaker ниже — техническая атрибуция, не
-                    гарантированная запись отдельных голосов. При смене speaker или UNKNOWN
-                    внутри одного ASR-сегмента атрибуция может быть неоднозначной: не приписывай
-                    короткий обрывок другому человеку только по технической метке и не используй
-                    его как достоверную цитату оператора/клиента. UNKNOWN «не» нельзя терять.
-                    detected_overlap_spans — интервалы одновременных разных speaker, если они
-                    доступны в исходной диаризации. Смена speaker сама по себе не доказывает
-                    реальное наложение голосов; пустой список тоже не доказывает его отсутствие
-                    при exclusive-разметке. Наложение — признак неопределённости, не доказательство
-                    конкретного действия и не разрешение додумывать неслышимые слова.
+                    {attribution_instructions}
 
                     Разделяй акустику SER и эмоциональный окрас формата общения.
                     client_emotions/operator_emotions — только уникальные акустические метки
@@ -336,7 +353,10 @@ class QwenReportGenerator(ReportGenerator):
                     класс и наблюдаемый формат общения раздельно. summary кратко описывает
                     обращение и подтверждённый исход без противоречий оценкам и без домыслов.
                     """
-                ).strip(),
+                )
+                .strip()
+                .replace("{role_instructions}", self.role_instructions)
+                .replace("{attribution_instructions}", self.attribution_instructions),
             },
             {
                 "role": "user",
@@ -542,4 +562,4 @@ class TranscriptIdAdapter:
         self.recording_id = RecordingId(value)
 
 
-__all__ = ["QwenReportGenerator", "extract_json_object", "urllib_post_json"]
+__all__ = ["InklingReportGenerator", "extract_json_object", "urllib_post_json"]

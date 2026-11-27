@@ -96,6 +96,7 @@ class LocalArtifactStore(ArtifactStore):
             self._artifact_path("diarization", diarized.recording_id, ".diarization.json"),
             {
                 "recording_id": diarized.recording_id.value,
+                "roles_from_channels": diarized.roles_from_channels,
                 "segments": [self._diarized_segment_to_json(item) for item in diarized.segments],
                 "overlap_spans": [self._span_to_json(item) for item in diarized.overlap_spans],
             },
@@ -109,6 +110,7 @@ class LocalArtifactStore(ArtifactStore):
             return None
         return DiarizedTranscript(
             recording_id=recording_id,
+            roles_from_channels=payload.get("roles_from_channels", False),
             segments=tuple(self._diarized_segment_from_json(item) for item in payload["segments"]),
             overlap_spans=tuple(
                 self._span_from_json(item) for item in payload.get("overlap_spans", ())

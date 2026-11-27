@@ -212,7 +212,7 @@ def test_partial_resolution_card_uses_white_text_on_amber() -> None:
 def test_partial_criteria_covers_answered_questions_in_multi_request_calls() -> None:
     html = _read("index.html").split('id="criteriaDialog"', 1)[1]
     frontend_partial = html.split("<dt>Частично</dt><dd>", 1)[1].split("</dd>", 1)[0]
-    docs = Path("docs/model-assessment-criteria.md").read_text(encoding="utf-8")
+    docs = Path("README.md").read_text(encoding="utf-8")
     documented_partial = docs.split("- `partial`", 1)[1].split("- `unknown`", 1)[0]
 
     for text in (frontend_partial, documented_partial):

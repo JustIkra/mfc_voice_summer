@@ -10,6 +10,7 @@ from domain.diarization import DiarizedTranscript
 from domain.emotion import EmotionAnalysis
 from domain.recording import CallerNameSource, CallRecording
 from domain.report import CallReport, EmotionalAssessment
+from domain.stereo_dialogue import CHANNEL_ROLES, CHANNEL_SPEAKERS, StereoDialogueAssembler
 from domain.transcript import Transcript, clean_transcript
 
 
@@ -37,7 +38,10 @@ def build_report_payload(document: FinalReportDocument) -> dict[str, object]:
     queue = recording.queue
     operator = recording.operator
     transcript = clean_transcript(document.transcript, recording.duration)
-    dialogue = DialogueAssembler().assemble(transcript, document.diarized, document.emotions)
+    assembler = (
+        StereoDialogueAssembler() if document.diarized.roles_from_channels else DialogueAssembler()
+    )
+    dialogue = assembler.assemble(transcript, document.diarized, document.emotions)
     transcript_segments = [
         {
             "start_seconds": segment.span.start.total_seconds(),
@@ -108,6 +112,11 @@ def build_report_payload(document: FinalReportDocument) -> dict[str, object]:
 
 def _speaker_role(document: FinalReportDocument, speaker: str | None) -> str:
     if speaker is None:
+        return "unknown"
+    if document.diarized.roles_from_channels:
+        for label, role in zip(CHANNEL_SPEAKERS, CHANNEL_ROLES, strict=True):
+            if speaker == label:
+                return role.name.lower()
         return "unknown"
     if speaker == document.report.operator_speaker:
         return "operator"

@@ -5,7 +5,7 @@
 о чём говорили, решён ли вопрос и каков эмоциональный окрас диалога.
 Сотрудник работает с журналом звонков, расшифровкой, аудио и PDF через веб-интерфейс.
 
-Текущая модель отчётов — **Qwen3.8-27B-FP8**, контракт — **Schema v2**.
+Текущая модель отчётов — **Inkling 2 Mini, профиль J**, контракт — **Schema v2**.
 Исходники содержат согласованное обновление аналитики, истории отчётов и
 авторизации. Публикация кода в `main` не выполняет deployment или миграцию production.
 
@@ -44,8 +44,8 @@ flowchart TD
     ASR --> Dialogue[Синхронизированный диалог]
     Pyannote --> Dialogue
     SER --> Dialogue
-    Dialogue --> Qwen[Qwen3.8-27B-FP8: Report v2]
-    Qwen --> DB[(SQLite: отчёты и история)]
+    Dialogue --> Inkling[Inkling J: Report v2]
+    Inkling --> DB[(SQLite: отчёты и история)]
     DB --> Web[Web API / PDF]
     Archive --> Web
     Web --> UI[Web UI: Desktop / Mobile]
@@ -55,9 +55,9 @@ flowchart TD
     Web --> Auth
 ```
 
-`asr-api`, `diarization-api`, `emotion-api` и `qwen-api` — долгоживущие HTTP-сервисы.
+`asr-api`, `diarization-api`, `emotion-api` и `inkling-api` — долгоживущие HTTP-сервисы.
 Worker не запускает модели на каждый звонок. Он объединяет ASR, разметку голосов,
-реальные перекрытия и SER, затем отправляет контекст в Qwen через строгую JSON Schema.
+реальные перекрытия и SER, затем отправляет контекст в Inkling J через строгую JSON Schema.
 Web читает отчёты независимо от RabbitMQ и GPU. `auth-api` хранит пользователей
 и сессии в отдельной БД. В промышленной конфигурации наружу опубликован только HTTPS 443.
 
@@ -79,10 +79,19 @@ Schema v2 заменяет `client_satisfaction` и шкалу 1–5 на эмо
 оценки без перевода в новые категории. Запросы JSON и PDF поддерживают
 `version=current|legacy`. Если прежние PDF-байты сохранились, сервер отдаёт их;
 иначе строит исторический PDF из исходного JSON. Переанализ истории автоматически
-не запускается. Подробнее: [контракт Qwen](docs/qwen-report-contract.md) и
-[хранение](docs/runtime-pipeline.md#report-history).
+не запускается.
 
-### Авторизация и профиль
+#### Частичное решение вопроса
+
+- `partial` / «Частично»: оказана реальная, но неполная помощь. Если заявитель
+  обращается с несколькими вопросами или запросами и получает ответ или консультацию
+  хотя бы по одному из них, при этом не все цели обращения достигнуты, ставится
+  «Частично» (partial), а не «Нет» (no). Например, записаться не удалось из-за
+  отсутствия талонов, но оператор ответил на вопрос про живую очередь, перечень
+  документов или возможность оформления услуги в конкретном отделении.
+- `unknown` / «Не определено»: исход нельзя установить по доступному диалогу.
+
+## Авторизация и профиль
 
 Публичной регистрации нет. Bootstrap создаёт администратора на пустой auth-БД.
 Администратор управляет сотрудниками: создаёт учётную запись, меняет Имя/Фамилию,
@@ -93,7 +102,7 @@ Schema v2 заменяет `client_satisfaction` и шкалу 1–5 на эмо
 пароля показывается **неблокирующее напоминание**. Политика пароля: минимум
 15 символов, хотя бы один спецсимвол, без пробелов и управляющих символов;
 новый пароль должен отличаться от текущего. Сессии защищены HttpOnly/SameSite
-cookie и CSRF, в HTTPS используется Secure. Подробности: [auth API](docs/auth.md).
+cookie и CSRF, в HTTPS используется Secure.
 
 ## Быстрый старт
 
@@ -148,7 +157,6 @@ uv run --env-file /absolute/private/dev.env python -m call_analytics.dev_web \
 удалённые мутации. Он не мигрирует upstream и не подменяет старые отчёты/PDF.
 После включения upstream-auth потребуется настроенный доступ к удалённому API:
 локальная сессия не является production-сессией.
-[Ограничения и TLS](docs/runtime.md#local-frontend-with-production-api).
 
 ## Промышленный запуск
 
@@ -162,8 +170,7 @@ Container Toolkit, доступ к UCM, TLS-сертификаты/CA, гото�
 2. Заполните приватные адреса, TLS-пути, учётные данные UCM, image pins и revision
    модели. Bootstrap-пароль/хэш храните только в `.env.auth`.
 3. Подготовьте `.data`, `.staging`, каталог аудиоархива и `model-cache`.
-   Веса `Qwen/Qwen3.8-27B-FP8` должны находиться в
-   `model-cache/qwen3.8-27b-fp8/<VOICE_QWEN_REVISION>`.
+   Задайте `VOICE_INKLING_WEIGHTS` для проверенного GGUF и `VOICE_INKLING_RUNTIME_DIR` для CUDA-сборки llama.cpp b12631.
 4. На существующей установке сохраните RabbitMQ hostname и внешний volume,
    данные, прежние образы и резервную копию БД. На новой — заранее подготовьте
    постоянный volume с именем из `VOICE_RABBITMQ_DATA_VOLUME`.
@@ -179,7 +186,7 @@ docker compose up -d --no-build --pull never
 журнал, JSON/PDF обеих версий, audio Range и SSE. Для Schema v2 сначала проверьте
 миграцию на копии production-БД. Старый код не совместим с новой схемой:
 откат требует пары «старая БД + старые образы». Команды выше — инструкция,
-а не выполненное развёртывание. [Offline-сборка и эксплуатация](docs/runtime.md).
+а не выполненное развёртывание.
 
 ## Переменные окружения
 
@@ -194,9 +201,9 @@ docker compose up -d --no-build --pull never
 | `VOICE_RABBITMQ_URL`, `VOICE_RABBITMQ_QUEUE`, `VOICE_RABBITMQ_PRIORITY_ENABLED` | Брокер, имя очереди, опциональный AMQP priority |
 | `VOICE_RABBITMQ_HOSTNAME`, `VOICE_RABBITMQ_DATA_VOLUME` | Стабильная идентичность и существующее хранилище брокера |
 | `VOICE_ASR_URL`, `VOICE_DIARIZATION_URL`, `VOICE_EMOTION_URL` | Внутренние HTTP API речевых моделей |
-| `VOICE_QWEN_BASE_URL`, `VOICE_QWEN_MODEL` | API Qwen; текущий served alias — `qwen3.8-27b` |
-| `VOICE_QWEN_MODEL_ID`, `VOICE_QWEN_REVISION` | `Qwen/Qwen3.8-27B-FP8` и проверенная immutable revision |
-| `VOICE_QWEN_REPORT_MAX_TOKENS`, `VOICE_QWEN_MAX_MODEL_LEN` | Бюджет ответа 16384 и контекст 131072 токена в Compose |
+| `VOICE_INKLING_BASE_URL`, `VOICE_INKLING_MODEL` | API Inkling для моно и стерео, имя модели `inkling` |
+| `VOICE_INKLING_WEIGHTS`, `VOICE_INKLING_RUNTIME_DIR` | GGUF и каталог проверенного llama.cpp с библиотеками CUDA |
+| `VOICE_INKLING_REPORT_MAX_TOKENS` | Бюджет ответа 16384 и контекст 81920 токена в Compose |
 | `VOICE_*_IMAGE`, `VOICE_APP_BASE_IMAGE`, `VOICE_SOURCE_REVISION` | Проверенные образы и revision исходников для offline-сборки |
 | `VOICE_AUTH_ENV_FILE`, `VOICE_AUTH_DB_PATH`, `VOICE_AUTH_URL`, `VOICE_AUTH_REQUIRED` | Изолированный файл секретов, auth-БД и верификация доступа |
 | `VOICE_AUTH_ADMIN_PASSWORD_HASH` / `VOICE_AUTH_ADMIN_INITIAL_PASSWORD` | Альтернативные bootstrap-секреты; только в auth-only env-файле |
@@ -224,7 +231,6 @@ src/
     *_app.py                      Точки запуска worker, sync и backfill
   auth/                           Пользователи, пароли, сессии и Auth API
 docker/                           Dockerfiles и nginx
-docs/                             Контракты и эксплуатационные инструкции
 tests/                            Python, Node, синтетические фикстуры и benchmark
 compose.yaml                      Каноническая промышленная конфигурация
 CHANGELOG.md                      История значимых изменений
@@ -252,16 +258,15 @@ Mypy проверяет production-пакеты `src`; исторические 
 и смысловой точности Qwen выполняется отдельно; live replay нового правила
 многоцелевого `partial` пока не выполнен.
 
-## Документация
+## Доставка на ranghigs и документация
 
-- [Указатель документации](docs/index.md).
-- [Запуск, offline-модели, TLS и восстановление](docs/runtime.md).
-- [Pipeline, очередь, SQLite и история отчётов](docs/runtime-pipeline.md).
-- [Контракт Qwen и миграция Schema v2](docs/qwen-report-contract.md).
-- [Критерии оценки модели](docs/model-assessment-criteria.md).
-- [Авторизация, профиль и жизненный цикл учётных записей](docs/auth.md).
-- [Логотип и ресурсы интерфейса](docs/branding.md).
-- [CHANGELOG](CHANGELOG.md).
+Для выкладки используйте настроенный Git remote `mfc` через Git Smart HTTP.
+Сначала зафиксируйте изменения в Git, затем передайте согласованную ревизию
+и проверьте SHA на сервере перед сборкой образа.
+
+Markdown-документацию в подкаталогах ведите локально. В коммиты, серверный
+checkout и контекст сборки включайте только корневые файлы документации
+проекта, например `README.md` и [CHANGELOG.md](CHANGELOG.md).
 
 Проект сопровождается в приватном репозитории [JustIkra/mfc_voice_summer](https://github.com/JustIkra/mfc_voice_summer).
 Задачи и изменения обсуждаются через его issues и review. Не размещайте в них

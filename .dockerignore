@@ -20,3 +20,6 @@ build
 .worktrees
 .env.*
 !.env.example
+
+# Exclude Markdown under subdirectories; root documents remain available.
+**/*/*.[mM][dD]
