@@ -20,7 +20,7 @@ services:
     - .env
     environment:
       <<: *no-auth-bootstrap
-      ASR_MODEL: ${ASR_MODEL:-deepdml/faster-whisper-large-v3-turbo-ct2}
+      ASR_MODEL: ${ASR_MODEL:-v3_e2e_rnnt}
       HF_HOME: /models/huggingface
       HF_HUB_DISABLE_XET: '1'
       HF_HUB_ENABLE_HF_TRANSFER: '0'
@@ -55,6 +55,13 @@ services:
     - source: ./model-cache
       target: /models
       type: bind
+    - &gigaam-weights
+      type: bind
+      source: ${VOICE_GIGAAM_WEIGHTS_DIR:-/var/lib/mfc-gigaam/weights}
+      target: /gigaam-weights
+      read_only: true
+      bind:
+        create_host_path: false
   auth-api:
     build:
       context: .
@@ -204,7 +211,7 @@ services:
       MODEL_DEVICE: ${MODEL_DEVICE:-cuda}
       MODEL_SERVICE: emotion
       NVIDIA_VISIBLE_DEVICES: ${EMOTION_NVIDIA_VISIBLE_DEVICES:-${NVIDIA_VISIBLE_DEVICES:-0}}
-      SER_MODEL: ${SER_MODEL:-xbgoose/hubert-large-speech-emotion-recognition-russian-dusha-finetuned}
+      SER_MODEL: ${SER_MODEL:-emo}
       HF_HUB_OFFLINE: '1'
       TRANSFORMERS_OFFLINE: '1'
     expose:
@@ -232,6 +239,7 @@ services:
     - source: ./model-cache
       target: /models
       type: bind
+    - *gigaam-weights
   grandstream-sync:
     build:
       context: .

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gc
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -13,6 +14,9 @@ from asr_fallback import transcribe_with_word_timestamp_fallback
 from diarization_output import serialize_diarization
 from fastapi import FastAPI, HTTPException
 from faster_whisper import WhisperModel
+from gigaam_backend import ASR_MODEL as GIGAAM_ASR_MODEL
+from gigaam_backend import EMOTION_MODEL as GIGAAM_EMOTION_MODEL
+from gigaam_backend import GigaAMBackend
 from logging_config import get_logger
 from pyannote.audio import Pipeline
 from pydantic import BaseModel
@@ -29,7 +33,18 @@ DEVICE = (
     "cuda" if os.getenv("MODEL_DEVICE", "cuda") == "cuda" and torch.cuda.is_available() else "cpu"
 )
 
-app = FastAPI(title=f"MFC Voice {SERVICE} API")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    model = {"asr": ASR_MODEL, "emotion": SER_MODEL}.get(SERVICE)
+    if model in (GIGAAM_ASR_MODEL, GIGAAM_EMOTION_MODEL):
+        app.state.gigaam = GigaAMBackend(
+            model, DEVICE, Path(os.getenv("GIGAAM_WEIGHTS_DIR", "/gigaam-weights"))
+        )
+    yield
+
+
+app = FastAPI(title=f"MFC Voice {SERVICE} API", lifespan=lifespan)
 logger = get_logger()
 
 _asr_model: WhisperModel | None = None
@@ -96,6 +111,9 @@ def read_audio(path: Path, target_sr: int = 16000) -> tuple[np.ndarray, int]:
 def health() -> dict[str, Any]:
     return {
         "service": SERVICE,
+        "model": {"asr": ASR_MODEL, "diarization": DIARIZATION_MODEL, "emotion": SER_MODEL}.get(
+            SERVICE
+        ),
         "device": DEVICE,
         "cuda_available": torch.cuda.is_available(),
         "cuda_device_count": torch.cuda.device_count(),
@@ -106,6 +124,8 @@ def health() -> dict[str, Any]:
 def transcribe(request: AudioRequest) -> dict[str, Any]:
     assert_service("asr")
     path = safe_path(request.path)
+    if ASR_MODEL == GIGAAM_ASR_MODEL:
+        return {"model": ASR_MODEL, "language": "ru", "segments": app.state.gigaam.transcribe(path)}
     global _asr_model
     if _asr_model is None:
         compute_type = "float16" if DEVICE == "cuda" else "int8"
@@ -202,6 +222,8 @@ def diarize(request: AudioRequest) -> dict[str, Any]:
 def emotion(request: EmotionRequest) -> dict[str, Any]:
     assert_service("emotion")
     path = safe_path(request.path)
+    if SER_MODEL == GIGAAM_EMOTION_MODEL:
+        return {"model": SER_MODEL, "segments": app.state.gigaam.emotion(path, request.diarization)}
     global _emotion_extractor, _emotion_model
     if _emotion_extractor is None or _emotion_model is None:
         logger.info("loading_emotion_model model=%s device=%s", SER_MODEL, DEVICE)

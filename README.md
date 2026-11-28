@@ -11,7 +11,7 @@
 
 Один звонок в МФЦ может содержать несколько вопросов. Например, оператор объяснил, какие документы принести, но записать заявителя на приём не удалось. MFC Voice сохраняет обе детали: в отчёте видно, почему обращение решено лишь частично, а по отметке времени можно найти объяснение оператора в записи.
 
-Система забирает записи из Grandstream UCM и обрабатывает их внутри контура организации. RabbitMQ передаёт задания воркеру, речевые модели распознают диалог, а Inkling 2 Mini формирует оценку и краткое содержание. Веб-приложение читает готовые отчёты из SQLite.
+Система забирает записи из Grandstream UCM и обрабатывает их внутри контура организации. RabbitMQ передаёт задания воркеру. GigaAM v3 E2E RNN-T распознаёт речь, GigaAM-Emo определяет акустические эмоции, а Inkling 2 Mini формирует отчёт. Веб-приложение читает готовые отчёты из SQLite.
 
 ## Возможности
 
@@ -29,7 +29,7 @@
 
 ## Быстрый старт
 
-Запускайте проект из каталога с [compose.yaml](compose.yaml) на сервере с Docker Compose 2.20+, NVIDIA GPU и NVIDIA Container Toolkit. Сборка рассчитана на автономный запуск: образы должны быть загружены в Docker, веса речевых моделей — в `./model-cache`, а GGUF и CUDA-сборка llama.cpp — доступны на диске сервера.
+Запускайте проект из каталога с [compose.yaml](compose.yaml) на сервере с Docker Compose 2.20+, NVIDIA GPU и NVIDIA Container Toolkit. Для автономного запуска заранее загрузите образы в Docker и разместите веса диаризации в `./model-cache`.
 
 **1. Подготовьте `.env`.** На существующей установке используйте действующий файл. Для новой установки скопируйте [шаблон настроек](.env.example).
 
@@ -43,7 +43,7 @@ test -e .env || install -m 600 .env.example .env
 | --- | --- |
 | `.env` · HTTPS | Внешний адрес в `VOICE_AUTH_PUBLIC_ORIGIN`, пути к сертификату и ключу в `VOICE_TLS_CERT_FILE` и `VOICE_TLS_KEY_FILE`. Корневой сертификат должен быть доступен по пути `./.certs/mfcRootCA.crt`. |
 | `.env` · телефония | Адрес API, пользователя, пароль и очередь в `VOICE_GRANDSTREAM_*`. Для синхронизации по расписанию задайте `VOICE_SYNC_ENABLED=yes` и время в `VOICE_SYNC_TIME`. |
-| `.env` · образы и модели | Укажите локальные образы в полях `VOICE_*_IMAGE` шаблона, файл GGUF в `VOICE_INKLING_WEIGHTS` и каталог с `llama-server` в `VOICE_INKLING_RUNTIME_DIR`. |
+| `.env` · образы и модели | Укажите локальные образы в полях `VOICE_*_IMAGE`. Для ASR и эмоций используйте образ с GigaAM. В каталог `VOICE_GIGAAM_WEIGHTS_DIR` положите `v3_e2e_rnnt.ckpt`, `v3_e2e_rnnt_tokenizer.model` и `emo.ckpt`. Укажите GGUF в `VOICE_INKLING_WEIGHTS` и каталог с `llama-server` в `VOICE_INKLING_RUNTIME_DIR`. |
 | `.env` · RabbitMQ | Задайте `VOICE_RABBITMQ_HOSTNAME` и имя внешнего Docker-тома в `VOICE_RABBITMQ_DATA_VOLUME`. Для новой установки заранее создайте этот том. При обновлении сохраните действующие hostname и том. |
 | `.env` · первый вход | Для новой базы пользователей заполните `VOICE_AUTH_ADMIN_PASSWORD_HASH` или `VOICE_AUTH_ADMIN_INITIAL_PASSWORD`. Заключите значение в одинарные кавычки. Имя администратора задайте в `VOICE_AUTH_ADMIN_USERNAME`. |
 
