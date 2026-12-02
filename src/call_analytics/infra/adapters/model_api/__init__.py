@@ -12,8 +12,8 @@ from call_analytics.infra.adapters.model_api.voice import (
 )
 
 __all__ = [
-    "MountedDirectoryAudioStager",
     "InklingReportGenerator",
+    "MountedDirectoryAudioStager",
     "VoiceModelDiarizer",
     "VoiceModelEmotionRecognizer",
     "VoiceModelTranscriber",

@@ -10,8 +10,8 @@ from auth.gateway import AuthVerifier, HttpAuthGateway
 from call_analytics.infra.adapters.archive import FilesystemRecordingArchive
 from call_analytics.infra.adapters.grandstream import GrandstreamClient
 from call_analytics.infra.adapters.model_api import (
-    MountedDirectoryAudioStager,
     InklingReportGenerator,
+    MountedDirectoryAudioStager,
     VoiceModelDiarizer,
     VoiceModelEmotionRecognizer,
     VoiceModelTranscriber,

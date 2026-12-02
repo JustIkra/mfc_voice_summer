@@ -22,7 +22,9 @@ from domain import (
     DiarizedTranscript,
     EmotionAnalysis,
     RecordingId,
+    SegmentEmotion,
     Transcript,
+    TranscriptSegment,
 )
 from domain.stereo_dialogue import CHANNEL_ROLES, CHANNEL_SPEAKERS
 
@@ -56,7 +58,7 @@ class StereoTranscriber(Transcriber):
         self._transcriber = channel_transcriber
 
     async def transcribe(self, recording_id: RecordingId, audio: AudioBlob) -> Transcript:
-        segments = []
+        segments: list[TranscriptSegment] = []
         language = "ru"
         try:
             for channel, track in enumerate(_mono_tracks(audio)):
@@ -96,7 +98,7 @@ class StereoEmotionRecognizer(EmotionRecognizer):
     async def recognize(self, audio: AudioBlob, diarized: DiarizedTranscript) -> EmotionAnalysis:
         if any(turn.speaker not in CHANNEL_SPEAKERS for turn in diarized.segments):
             raise EmotionRecognizerError.invalid_format("Expected stereo speaker labels")
-        segments = []
+        segments: list[SegmentEmotion] = []
         try:
             for channel, track in enumerate(_mono_tracks(audio)):
                 speaker = CHANNEL_SPEAKERS[channel]
