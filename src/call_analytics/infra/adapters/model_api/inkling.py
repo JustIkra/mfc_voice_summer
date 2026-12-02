@@ -645,9 +645,7 @@ class InklingReportGenerator(ReportGenerator):
                 "classes": {
                     label: {
                         "seconds": round(seconds, 6),
-                        "fraction_of_speaker_classified_seconds": round(
-                            seconds / speaker_total, 6
-                        ),
+                        "fraction_of_speaker_classified_seconds": round(seconds / speaker_total, 6),
                         "fraction_of_all_classified_seconds": round(seconds / total, 6),
                     }
                     for label, seconds in classes.items()

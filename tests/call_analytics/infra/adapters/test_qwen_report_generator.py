@@ -175,10 +175,9 @@ async def test_qwen_report_uses_schema_and_preserves_dialogue_and_generation_set
     ]
     assert resolution_schema["additionalProperties"] is False
     assert set(resolution_schema["required"]) == {"value", "confidence", "evidence"}
-    assert (
-        resolution_schema["properties"]["evidence"]["items"]["properties"]["source_id"]["enum"]
-        == ["Р01", "Р02"]
-    )
+    assert resolution_schema["properties"]["evidence"]["items"]["properties"]["source_id"][
+        "enum"
+    ] == ["Р01", "Р02"]
     assert "client_satisfaction" not in schema["properties"]
     emotional_schema = schema["properties"]["emotional_assessment"]
     assert set(emotional_schema["required"]) == {"value", "confidence", "overall", "evidence"}
