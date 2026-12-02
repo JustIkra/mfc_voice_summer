@@ -133,7 +133,7 @@ def _sample_inputs() -> tuple[Transcript, DiarizedTranscript, EmotionAnalysis]:
 
 
 class StereoReportPromptTests(unittest.TestCase):
-    def test_mono_schema_and_prompt_remain_untouched(self) -> None:
+    def test_mono_and_stereo_schemas_remain_independent(self) -> None:
         schema_before = copy.deepcopy(REPORT_JSON_SCHEMA)
         stereo = StereoInklingReportGenerator(
             "http://inkling.local/v1", "inkling", lambda: NOW, StereoDialogueAssembler()
@@ -145,10 +145,14 @@ class StereoReportPromptTests(unittest.TestCase):
             "http://inkling.local/v1", "inkling", lambda: NOW, DialogueAssembler()
         )
         mono_req = mono.build_request(_sample_dialogue(), "mono-call-1")
-        self.assertEqual(mono_req["response_format"]["json_schema"]["schema"], REPORT_JSON_SCHEMA)
+        mono_schema = mono_req["response_format"]["json_schema"]["schema"]
+        self.assertEqual(set(mono_schema["required"]), set(REPORT_JSON_SCHEMA["required"]))
+        self.assertIn("client_speaker", mono_schema["properties"])
+        self.assertIn("operator_speaker", mono_schema["properties"])
         self.assertIn("SPEAKER_00", mono_req["messages"][1]["content"])
         self.assertIn("ser_summary", mono_req["messages"][1]["content"])
         self.assertIn("Аудит качества разметки", mono_req["messages"][1]["content"])
+        self.assertIn("поблагодарил", mono_req["messages"][0]["content"])
 
     def test_stereo_schema_omits_role_and_emotion_lists_and_constrains_evidence(self) -> None:
         stereo = StereoInklingReportGenerator(
@@ -244,6 +248,7 @@ class StereoReportPromptTests(unittest.TestCase):
         self.assertIn("заработало ли отделение", system)
         self.assertIn("звонящего", system)
         self.assertIn("ребёнка", system)
+        self.assertIn("поблагодарил", system)
 
 
 class StereoReportGenerationTests(unittest.IsolatedAsyncioTestCase):

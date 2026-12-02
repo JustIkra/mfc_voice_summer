@@ -50,7 +50,6 @@ async def test_qwen_report_uses_schema_and_preserves_dialogue_and_generation_set
                         "reasoning_content": "analysis may exist",
                         "content": """
                         {
-                          "file": "call-1.wav",
                           "client_speaker": "SPEAKER_01",
                           "operator_speaker": "SPEAKER_00",
                           "caller_name": {
@@ -60,17 +59,19 @@ async def test_qwen_report_uses_schema_and_preserves_dialogue_and_generation_set
                           "question_resolved": {
                             "value": "yes",
                             "confidence": 0.86,
-                            "evidence": ["Клиент получил запись."]
+                            "evidence": [
+                              {"source_id": "Р02", "fact": "Клиент получил запись."}
+                            ]
                           },
                           "emotional_assessment": {
                             "value": "positive",
                             "confidence": 0.8,
-                            "overall": "Спокойный диалог.",
-                            "client_emotions": ["positive"],
-                            "operator_emotions": ["neutral"],
-                            "evidence": ["SER happy на клиентской реплике."]
+                            "overall": "Спокойный диалог. SPEAKER_01 поблагодарил.",
+                            "evidence": [
+                              {"source_id": "Р01", "fact": "Оператор: Приветствие."}
+                            ]
                           },
-                          "summary": "Клиента записали на приём."
+                          "summary": "Клиента SPEAKER_01 записали на приём."
                         }
                         """,
                     }
@@ -151,7 +152,6 @@ async def test_qwen_report_uses_schema_and_preserves_dialogue_and_generation_set
     assert schema["type"] == "object"
     assert schema["additionalProperties"] is False
     assert set(schema["required"]) == {
-        "file",
         "client_speaker",
         "operator_speaker",
         "caller_name",
@@ -160,6 +160,7 @@ async def test_qwen_report_uses_schema_and_preserves_dialogue_and_generation_set
         "summary",
     }
     assert set(schema["properties"]) == set(schema["required"])
+    assert "file" not in schema["properties"]
     assert schema["properties"]["client_speaker"]["enum"] == [
         "SPEAKER_00",
         "SPEAKER_01",
@@ -174,8 +175,15 @@ async def test_qwen_report_uses_schema_and_preserves_dialogue_and_generation_set
     ]
     assert resolution_schema["additionalProperties"] is False
     assert set(resolution_schema["required"]) == {"value", "confidence", "evidence"}
+    assert (
+        resolution_schema["properties"]["evidence"]["items"]["properties"]["source_id"]["enum"]
+        == ["Р01", "Р02"]
+    )
     assert "client_satisfaction" not in schema["properties"]
     emotional_schema = schema["properties"]["emotional_assessment"]
+    assert set(emotional_schema["required"]) == {"value", "confidence", "overall", "evidence"}
+    assert "client_emotions" not in emotional_schema["properties"]
+    assert "operator_emotions" not in emotional_schema["properties"]
     assert emotional_schema["properties"]["value"]["enum"] == [
         "positive",
         "neutral",
@@ -205,6 +213,12 @@ async def test_qwen_report_uses_schema_and_preserves_dialogue_and_generation_set
     assert report.caller_name == "Анна"
     assert report.caller_name_confidence == 0.92
     assert report.question_resolved.value == "yes"
+    assert report.question_resolved.evidence == ("[00:01-00:02] Клиент: Клиент получил запись.",)
+    assert report.emotional_assessment.client_emotions == ("positive",)
+    assert report.emotional_assessment.operator_emotions == ()
+    assert report.emotional_assessment.evidence == ("[00:00-00:00] Оператор: Приветствие.",)
+    assert report.summary == "Клиента клиент записали на приём."
+    assert "SPEAKER_01" not in report.emotional_assessment.overall
     assert report.emotional_assessment.confidence == 0.8
     assert report.key_points == ()
     assert report.risks == ()
