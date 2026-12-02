@@ -1,34 +1,77 @@
 from __future__ import annotations
 
 import copy
+import json
 import re
 import textwrap
 import urllib.error
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from typing import Any
+from datetime import datetime
+from typing import Any, cast
 
-from call_analytics.infra.adapters.model_api.inkling import (
-    ACOUSTIC_LABELS,
-    REPORT_JSON_SCHEMA,
-    InklingReportGenerator,
-    TranscriptIdAdapter,
-    extract_json_object,
+from call_analytics.infra.http import PostJson, urllib_post_json
+from call_analytics.service.ports import (
+    DialogueAssemblerPort,
+    ReportGenerator,
+    ReportGeneratorError,
 )
-from call_analytics.service.ports import ReportGeneratorError
 from domain import (
     CallReport,
     DiarizedTranscript,
-    EmotionAnalysis,
     EmotionalAssessment,
+    EmotionAnalysis,
+    EmotionLabel,
     QuestionResolution,
+    RecordingId,
     SynchronizedDialogue,
     Transcript,
 )
 from domain.stereo_dialogue import CHANNEL_SPEAKERS
 
-_ROLE_FIELDS = frozenset({"file", "operator_speaker", "client_speaker"})
-_EMOTIONAL_OMITTED_FIELDS = frozenset({"client_emotions", "operator_emotions"})
+_ACOUSTIC_LABELS = ("neutral", "positive", "angry", "sad", "other")
+_STEREO_BASE_SCHEMA: dict[str, Any] = {
+    "caller_name": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "value": {"type": "string"},
+            "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        },
+        "required": ["value", "confidence"],
+    },
+    "question_resolved": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "value": {"type": "string", "enum": ["yes", "no", "partial", "unknown"]},
+            "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            "evidence": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["value", "confidence", "evidence"],
+    },
+    "emotional_assessment": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "value": {
+                "type": "string",
+                "enum": ["positive", "neutral", "negative", "unknown"],
+            },
+            "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            "overall": {"type": "string"},
+            "evidence": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["value", "confidence", "overall", "evidence"],
+    },
+    "summary": {"type": "string"},
+}
+_STEREO_REQUIRED_FIELDS = [
+    "caller_name",
+    "question_resolved",
+    "emotional_assessment",
+    "summary",
+]
 _ROLE_TITLES = {
     "SPEAKER_00": "Оператор",
     "SPEAKER_01": "Клиент",
@@ -61,7 +104,8 @@ _STEREO_SYSTEM_PROMPT = textwrap.dedent(
     Контекстный вывод отделяй от дословно подтверждённого факта.
 
     Участники заданы каналами записи: канал 0 — Оператор, канал 1 — Клиент.
-    Не приписывай слова молчащему участнику. Совпадение времени не меняет принадлежность реплики каналу.
+    Не приписывай слова молчащему участнику. Совпадение времени не меняет принадлежность
+    реплики каналу.
     В двухканальной записи длинная фраза одного участника иногда делится на две
     последовательные его реплики, между которыми звучит короткая вставка второго участника:
     связывай продолжение фразы со словами того же говорящего, а не с перебиванием или
@@ -126,29 +170,31 @@ _STEREO_SYSTEM_PROMPT = textwrap.dedent(
 
     emotional_assessment.value — эмоциональный окрас разговора:
     negative — мат, брань, оскорбления, угрозы, хамство, открытое возмущение, сарказм или
-    издёвка в адрес оператора или МФЦ, обвинения в некомпетентности («Ох и ответ! Ох и специалисты!»,
-    «Что за профанация», «Понятно всё с вами», саркастическое «Ну спасибо, помогли» после отказа,
-    «они тоже сидят там некомпетентные»). Не считай негативом обычную спокойную жалобу,
-    искажённое распознаванием одиночное слово без явного матерного корня (например, «жаря не прокатался»),
-    бытовую реплику третьему лицу рядом с телефоном («Ты ничего не подготовил, а звонишь») при
-    вежливом общении с оператором, а также напряжённый, громкий или грустный голос без агрессии.
+    издёвка в адрес оператора или МФЦ, обвинения в некомпетентности
+    («Ох и ответ! Ох и специалисты!», «Что за профанация», «Понятно всё с вами»,
+    саркастическое «Ну спасибо, помогли» после отказа, «они тоже сидят там некомпетентные»).
+    Не считай негативом обычную спокойную жалобу, искажённое распознаванием одиночное слово без
+    явного матерного корня (например, «жаря не прокатался»), бытовую реплику третьему лицу
+    рядом с телефоном («Ты ничего не подготовил, а звонишь») при вежливом общении с
+    оператором, а также напряжённый, громкий или грустный голос без агрессии.
     neutral — обычный деловой, вежливый, рабочий разговор без брани и агрессии, включая
     вежливый отказ, нехватку талонов, дежурное «спасибо, до свидания» и усталый/грустный голос.
     positive — выраженная доброжелательность, радость, искренняя тёплая или персональная
-    благодарность оператору («Спасибо вам огромное, ангел-хранитель, миленькая моя», «Спасибо, дорогая»,
-    «Благодарю вас за исчерпывающую консультацию, за вашу доброту», «Дай Бог вам здоровья/счастья»),
-    даже если по голосу преобладает спокойный тон. Дежурное прощальное спасибо не даёт positive.
+    благодарность оператору («Спасибо вам огромное, ангел-хранитель, миленькая моя»,
+    «Спасибо, дорогая», «Благодарю вас за исчерпывающую консультацию, за вашу доброту»,
+    «Дай Бог вам здоровья/счастья»), даже если по голосу преобладает спокойный тон.
+    Дежурное прощальное спасибо не даёт positive.
     unknown — обрыв со старта, тишина, автоответчик или менее 2–3 осмысленных реплик.
     confidence — уверенность от 0 до 1 в эмоциональном окрасе разговора.
     overall — 1–2 предложения по-русски о манере общения участников, без медицинских диагнозов.
     Запрещено писать, что голосовой анализатор ошибся, дал ложное срабатывание или артефакт,
     либо придумывать психологические причины вроде срочности.
 
-    summary — 2–4 чётких русских предложения: с каким именно исходным вопросом или просьбой обратился клиент
-    (не опускай его первый вопрос о работе отделения, готовности дела или правилах),
-    что ответил или подтвердил оператор (с сохранением отрицаний, существенных условий, дат,
-    времени, адреса и номера талона; отличай предложенный следующий шаг от выполненного действия)
-    и каков итог разговора. Сомнительные имена, номера и даты не угадывай.
+    summary — 2–4 чётких русских предложения: с каким именно исходным вопросом или просьбой
+    обратился клиент (не опускай его первый вопрос о работе отделения, готовности дела или
+    правилах), что ответил или подтвердил оператор (с сохранением отрицаний, существенных
+    условий, дат, времени, адреса и номера талона; отличай предложенный следующий шаг от
+    выполненного действия) и каков итог разговора. Сомнительные имена, номера и даты не угадывай.
     """
 ).strip()
 
@@ -175,22 +221,8 @@ class _StereoPromptContext:
 
 
 def _build_stereo_schema(source_ids: list[str] | None) -> dict[str, Any]:
-    properties = {
-        key: copy.deepcopy(value)
-        for key, value in REPORT_JSON_SCHEMA["properties"].items()
-        if key not in _ROLE_FIELDS
-    }
-    required = [key for key in REPORT_JSON_SCHEMA["required"] if key not in _ROLE_FIELDS]
-
+    properties = copy.deepcopy(_STEREO_BASE_SCHEMA)
     emotional = properties["emotional_assessment"]
-    emotional["properties"] = {
-        key: value
-        for key, value in emotional["properties"].items()
-        if key not in _EMOTIONAL_OMITTED_FIELDS
-    }
-    emotional["required"] = [
-        key for key in emotional["required"] if key not in _EMOTIONAL_OMITTED_FIELDS
-    ]
 
     if source_ids is not None and not source_ids:
         evidence_schema: dict[str, Any] = {
@@ -221,8 +253,18 @@ def _build_stereo_schema(source_ids: list[str] | None) -> dict[str, Any]:
         "type": "object",
         "additionalProperties": False,
         "properties": properties,
-        "required": required,
+        "required": list(_STEREO_REQUIRED_FIELDS),
     }
+
+
+def _extract_json_object(message: dict[str, Any]) -> dict[str, Any]:
+    content = message.get("content")
+    if not isinstance(content, str):
+        raise ValueError(f"Inkling response does not contain final JSON fields={sorted(message)}")
+    match = re.search(r"\{.*\}", content, flags=re.S)
+    if not match:
+        raise ValueError(f"Inkling response does not contain final JSON fields={sorted(message)}")
+    return cast(dict[str, Any], json.loads(match.group(0)))
 
 
 def _sanitize_stereo_text(text: str) -> str:
@@ -253,8 +295,26 @@ def _strip_duplicate_prefix(fact: str) -> str:
         cleaned = updated
 
 
-class StereoInklingReportGenerator(InklingReportGenerator):
+class StereoInklingReportGenerator(ReportGenerator):
     report_schema = _build_stereo_schema(source_ids=None)
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        clock: Callable[[], datetime],
+        assembler: DialogueAssemblerPort,
+        post_json: PostJson = urllib_post_json,
+        timeout_seconds: int = 600,
+        max_tokens: int = 16384,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._model = model
+        self._clock = clock
+        self._post_json = post_json
+        self._timeout_seconds = timeout_seconds
+        self._max_tokens = max_tokens
+        self._assembler = assembler
 
     async def generate(
         self, transcript: Transcript, diarized: DiarizedTranscript, emotions: EmotionAnalysis
@@ -268,7 +328,7 @@ class StereoInklingReportGenerator(InklingReportGenerator):
                 payload,
                 self._timeout_seconds,
             )
-            raw_report = extract_json_object(response["choices"][0]["message"])
+            raw_report = _extract_json_object(response["choices"][0]["message"])
             report = self._to_stereo_report(transcript.recording_id.value, raw_report, context)
         except TimeoutError as error:
             raise ReportGeneratorError.timeout(str(error)) from error
@@ -327,7 +387,8 @@ class StereoInklingReportGenerator(InklingReportGenerator):
             f"""
             Запись: {recording_name}.wav
 
-            Диалог двухканальной записи (номер строки Рxx, интервал [ММ:СС-ММ:СС], роль, тон голоса при наличии):
+            Диалог двухканальной записи
+            (номер строки Рxx, интервал [ММ:СС-ММ:СС], роль, тон голоса при наличии):
             {dialogue_block}
 
             Тон голоса по каналам (уникальные отрезки речи):
@@ -374,7 +435,7 @@ class StereoInklingReportGenerator(InklingReportGenerator):
                     counts = seconds_by_speaker.setdefault(target_speaker or "unknown", {})
                     counts[label] = counts.get(label, 0.0) + (end - start)
 
-            ordered_item_labels = [lbl for lbl in ACOUSTIC_LABELS if lbl in item_labels]
+            ordered_item_labels = [lbl for lbl in _ACOUSTIC_LABELS if lbl in item_labels]
             tone_tags = tuple(_ACOUSTIC_RU[lbl] for lbl in ordered_item_labels)
             tone_suffix = f" (голос: {', '.join(tone_tags)})" if tone_tags else ""
             lines.append(f"{source_id} {timecode} {role}{tone_suffix}: {item.text}")
@@ -391,10 +452,10 @@ class StereoInklingReportGenerator(InklingReportGenerator):
 
         voice_summary = self._format_voice_summary(seconds_by_speaker, spoken_speakers)
         operator_emotions = tuple(
-            lbl for lbl in ACOUSTIC_LABELS if lbl in labels_by_speaker.get("SPEAKER_00", set())
+            lbl for lbl in _ACOUSTIC_LABELS if lbl in labels_by_speaker.get("SPEAKER_00", set())
         )
         client_emotions = tuple(
-            lbl for lbl in ACOUSTIC_LABELS if lbl in labels_by_speaker.get("SPEAKER_01", set())
+            lbl for lbl in _ACOUSTIC_LABELS if lbl in labels_by_speaker.get("SPEAKER_01", set())
         )
         return _StereoPromptContext(
             entries=tuple(entries),
@@ -423,7 +484,7 @@ class StereoInklingReportGenerator(InklingReportGenerator):
             if total <= 0:
                 summary_lines.append(f"{role}: нет данных о тоне голоса")
                 continue
-            label_order = {lbl: idx for idx, lbl in enumerate(ACOUSTIC_LABELS)}
+            label_order = {lbl: idx for idx, lbl in enumerate(_ACOUSTIC_LABELS)}
             parts = []
             for label, seconds in sorted(
                 classes.items(),
@@ -434,6 +495,19 @@ class StereoInklingReportGenerator(InklingReportGenerator):
                 parts.append(f"{_ACOUSTIC_RU[label]} {pct_text}")
             summary_lines.append(f"{role}: {', '.join(parts)}")
         return "\n".join(summary_lines) if summary_lines else "нет данных о тоне голоса"
+
+    @staticmethod
+    def _timecode(seconds: float) -> str:
+        whole_seconds = max(0, int(seconds))
+        minutes, seconds_part = divmod(whole_seconds, 60)
+        return f"{minutes:02d}:{seconds_part:02d}"
+
+    @staticmethod
+    def _acoustic_label(label: EmotionLabel) -> str:
+        if label is EmotionLabel.HAPPY:
+            return "positive"
+        value = label.name.lower()
+        return value if value in _ACOUSTIC_LABELS else "other"
 
     def _to_stereo_report(
         self,
@@ -464,7 +538,7 @@ class StereoInklingReportGenerator(InklingReportGenerator):
         emo_evidence = self._resolve_evidence(emotional_payload.get("evidence", ()), context)
 
         return CallReport(
-            recording_id=TranscriptIdAdapter(recording_id).recording_id,
+            recording_id=RecordingId(recording_id),
             summary=_sanitize_stereo_text(str(payload.get("summary", ""))),
             key_points=(),
             generated_at=self._clock(),
@@ -493,9 +567,7 @@ class StereoInklingReportGenerator(InklingReportGenerator):
             recommendations=(),
         )
 
-    def _resolve_evidence(
-        self, raw_items: Any, context: _StereoPromptContext
-    ) -> tuple[str, ...]:
+    def _resolve_evidence(self, raw_items: Any, context: _StereoPromptContext) -> tuple[str, ...]:
         if raw_items is None:
             return ()
         if not isinstance(raw_items, list | tuple):

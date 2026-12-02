@@ -106,7 +106,9 @@ def _sample_inputs() -> tuple[Transcript, DiarizedTranscript, EmotionAnalysis]:
     diarized = DiarizedTranscript(
         recording_id=RID,
         segments=(
-            DiarizedSegment(_span(0.0, 9.5), SpeakerRole.OPERATOR, "МФЦ, здравствуйте.", "SPEAKER_00"),
+            DiarizedSegment(
+                _span(0.0, 9.5), SpeakerRole.OPERATOR, "МФЦ, здравствуйте.", "SPEAKER_00"
+            ),
             DiarizedSegment(
                 _span(10.0, 14.5), SpeakerRole.CLIENT, "Спасибо, всего доброго.", "SPEAKER_01"
             ),
@@ -116,8 +118,12 @@ def _sample_inputs() -> tuple[Transcript, DiarizedTranscript, EmotionAnalysis]:
     emotions = EmotionAnalysis(
         recording_id=RID,
         segments=(
-            SegmentEmotion(_span(0.0, 9.5), SpeakerRole.OPERATOR, EmotionLabel.ANGRY, 0.7, "SPEAKER_00"),
-            SegmentEmotion(_span(10.0, 14.5), SpeakerRole.CLIENT, EmotionLabel.HAPPY, 0.85, "SPEAKER_01"),
+            SegmentEmotion(
+                _span(0.0, 9.5), SpeakerRole.OPERATOR, EmotionLabel.ANGRY, 0.7, "SPEAKER_00"
+            ),
+            SegmentEmotion(
+                _span(10.0, 14.5), SpeakerRole.CLIENT, EmotionLabel.HAPPY, 0.85, "SPEAKER_01"
+            ),
             SegmentEmotion(
                 _span(11.0, 14.0), SpeakerRole.CLIENT, EmotionLabel.FEARFUL, 0.6, "SPEAKER_01"
             ),
@@ -302,7 +308,9 @@ class StereoReportGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("UNKNOWN", " ".join(report.emotional_assessment.evidence))
         self.assertIn("нейтральная реакция", report.summary)
 
-    async def test_silent_channel_has_empty_deterministic_emotions_and_unknown_speaker(self) -> None:
+    async def test_silent_channel_has_empty_deterministic_emotions_and_unknown_speaker(
+        self,
+    ) -> None:
         async def fake_post_json(url: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
             content = {
                 "caller_name": {"value": "unknown", "confidence": 0.0},
@@ -345,6 +353,7 @@ class StereoReportGenerationTests(unittest.IsolatedAsyncioTestCase):
             {"source_id": "Р01", "fact": "   "},
         ):
             with self.subTest(bad_item=bad_item):
+
                 async def fake_post_json(
                     url: str, payload: dict[str, Any], timeout: int, item: dict[str, str] = bad_item
                 ) -> dict[str, Any]:
@@ -364,7 +373,9 @@ class StereoReportGenerationTests(unittest.IsolatedAsyncioTestCase):
                         "summary": "Итог.",
                     }
                     return {
-                        "choices": [{"message": {"content": json.dumps(content, ensure_ascii=False)}}]
+                        "choices": [
+                            {"message": {"content": json.dumps(content, ensure_ascii=False)}}
+                        ]
                     }
 
                 stereo = StereoInklingReportGenerator(
