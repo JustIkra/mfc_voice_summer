@@ -215,7 +215,7 @@ async def test_qwen_report_uses_schema_and_preserves_dialogue_and_generation_set
     assert report.question_resolved.evidence == ("[00:01-00:02] Клиент: Клиент получил запись.",)
     assert report.emotional_assessment.client_emotions == ("positive",)
     assert report.emotional_assessment.operator_emotions == ()
-    assert report.emotional_assessment.evidence == ("[00:00-00:00] Оператор: Приветствие.",)
+    assert report.emotional_assessment.evidence == ("[00:00-00:01] Оператор: Приветствие.",)
     assert report.summary == "Клиента клиент записали на приём."
     assert "SPEAKER_01" not in report.emotional_assessment.overall
     assert report.emotional_assessment.confidence == 0.8
