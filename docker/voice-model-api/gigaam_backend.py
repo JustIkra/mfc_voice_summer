@@ -27,31 +27,19 @@ def transcribe_segments(
                 continue
             offset = start / SAMPLE_RATE
             stop = end / SAMPLE_RATE
-            if stop <= offset:
-                continue
-            min_span = min(0.02, stop - offset)
-            words = []
-            for word in result.words or []:
-                if not str(word.text).strip():
-                    continue
-                w_start = max(offset, min(stop, offset + word.start))
-                w_end = max(w_start, min(stop, offset + word.end))
-                if w_start >= stop:
-                    w_start = max(offset, stop - min_span)
-                if w_end <= w_start:
-                    w_end = min(stop, w_start + min_span)
-                words.append({"start": w_start, "end": w_end, "word": word.text})
-            covers_text = bool(words) and (
-                " ".join(str(w["word"]).strip() for w in words).split() == text.split()
-            )
-            seg_start = words[0]["start"] if covers_text else offset
-            seg_end = max(seg_start, words[-1]["end"]) if covers_text else stop
             segments.append(
                 {
-                    "start": seg_start,
-                    "end": seg_end,
+                    "start": offset,
+                    "end": stop,
                     "text": text,
-                    "words": words,
+                    "words": [
+                        {
+                            "start": min(stop, offset + word.start),
+                            "end": min(stop, offset + word.end),
+                            "word": word.text,
+                        }
+                        for word in result.words or []
+                    ],
                 }
             )
     return segments

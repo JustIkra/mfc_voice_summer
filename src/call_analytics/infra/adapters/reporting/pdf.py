@@ -15,7 +15,6 @@ from domain import (
     Transcript,
     upgrade_report_payload,
 )
-from domain.stereo_dialogue import CHANNEL_SPEAKERS, StereoDialogueAssembler
 
 
 class ReportLabReportRenderer(ReportRenderer):
@@ -125,29 +124,9 @@ class ReportLabReportRenderer(ReportRenderer):
                     Spacer(1, 8),
                 ]
             )
-        if diarized.roles_from_channels:
-            story.append(self._paragraph(Paragraph, "Расшифровка", heading))
-            dialogue = StereoDialogueAssembler().assemble(transcript, diarized, emotions)
-            stereo_segments = [
-                {
-                    "start_seconds": item.span.start.total_seconds(),
-                    "end_seconds": item.span.end.total_seconds(),
-                    "speaker": (
-                        "operator"
-                        if item.speaker == CHANNEL_SPEAKERS[0]
-                        else ("client" if item.speaker == CHANNEL_SPEAKERS[1] else "unknown")
-                    ),
-                    "text": item.text,
-                }
-                for item in dialogue.utterances
-            ]
-            self._append_transcript_table(
-                story, stereo_segments, body, Paragraph, Table, TableStyle, colors
-            )
-        else:
-            story.append(self._paragraph(Paragraph, "Транскрипт", heading))
-            for row in transcript_rows(report, transcript, diarized):
-                story.append(self._paragraph(Paragraph, row, body))
+        story.append(self._paragraph(Paragraph, "Транскрипт", heading))
+        for row in transcript_rows(report, transcript, diarized):
+            story.append(self._paragraph(Paragraph, row, body))
         document.build(story)
         return buffer.getvalue()
 
@@ -267,47 +246,33 @@ class ReportLabReportRenderer(ReportRenderer):
         story.append(self._paragraph(Paragraph, "Расшифровка", heading))
         segments = transcript.get("segments", ())
         if isinstance(segments, Sequence) and not isinstance(segments, str | bytes):
-            self._append_transcript_table(
-                story, segments, body, Paragraph, Table, TableStyle, colors
-            )
+            rows: list[list[Any]] = [
+                [self._paragraph(Paragraph, s, body) for s in ("Оператор", "Клиент")]
+            ]
+            commands: list[tuple[Any, ...]] = [
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("GRID", (0, 0), (-1, -1), 0.25, colors.lightgrey),
+                ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
+            ]
+            for speaker, text in _transcript_cells(segments):
+                cell = self._paragraph(Paragraph, text, body)
+                if speaker == "unknown":
+                    commands.append(("SPAN", (0, len(rows)), (1, len(rows))))
+                rows.append(["", cell] if speaker == "client" else [cell, ""])
+            if len(rows) > 1:
+                story.append(
+                    Table(
+                        rows,
+                        colWidths=[245, 245],
+                        repeatRows=1,
+                        splitInRow=1,
+                        style=TableStyle(commands),
+                    )
+                )
+            else:
+                story.append(self._paragraph(Paragraph, "Расшифровка отсутствует.", body))
         document.build(story)
         return buffer.getvalue()
-
-    def _append_transcript_table(
-        self,
-        story: list[Any],
-        segments: Sequence[object],
-        body: Any,
-        paragraph_cls: Any,
-        table_cls: Any,
-        table_style_cls: Any,
-        colors: Any,
-    ) -> None:
-        rows: list[list[Any]] = [
-            [self._paragraph(paragraph_cls, s, body) for s in ("Оператор", "Клиент")]
-        ]
-        commands: list[tuple[Any, ...]] = [
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("GRID", (0, 0), (-1, -1), 0.25, colors.lightgrey),
-            ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
-        ]
-        for speaker, text in _transcript_cells(segments):
-            cell = self._paragraph(paragraph_cls, text, body)
-            if speaker == "unknown":
-                commands.append(("SPAN", (0, len(rows)), (1, len(rows))))
-            rows.append(["", cell] if speaker == "client" else [cell, ""])
-        if len(rows) > 1:
-            story.append(
-                table_cls(
-                    rows,
-                    colWidths=[245, 245],
-                    repeatRows=1,
-                    splitInRow=1,
-                    style=table_style_cls(commands),
-                )
-            )
-        else:
-            story.append(self._paragraph(paragraph_cls, "Расшифровка отсутствует.", body))
 
     def _register_font(self, pdfmetrics: Any, ttfont: Any) -> str:
         candidate = find_report_font()
