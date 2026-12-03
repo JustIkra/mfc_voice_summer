@@ -70,6 +70,27 @@ async def test_payload_pdf_focuses_on_emotional_assessment() -> None:
     assert _resolution("yes") == "да"
 
 
+async def test_download_transcript_uses_saved_intervals_and_roles(monkeypatch) -> None:
+    renderer = ReportLabReportRenderer()
+    texts = []
+    original = renderer._paragraph
+
+    def capture(paragraph_cls, value, style):
+        texts.append(str(value))
+        return original(paragraph_cls, value, style)
+
+    monkeypatch.setattr(renderer, "_paragraph", capture)
+    segments = [
+        dict(start_seconds=54.4, end_seconds=74.7, text="Первый", speaker="operator"),
+        dict(start_seconds=60.5, end_seconds=61, text="Второй", speaker="client"),
+        dict(start_seconds=74.7, end_seconds=80, text="Третий", speaker="unknown"),
+    ]
+    await renderer.render_payload({"transcript": {"segments": segments}})
+    assert "00:54–01:14\nПервый" in texts
+    assert "01:00–01:01\nИнтервалы пересекаются\nВторой" in texts
+    assert "01:14–01:20\nРоль не определена\nТретий" in texts
+
+
 @pytest.mark.parametrize("confidence", [0.5999, 0.60, 0.9])
 async def test_payload_pdf_hides_confidence_and_only_shows_positive_review_tag(
     monkeypatch, confidence
