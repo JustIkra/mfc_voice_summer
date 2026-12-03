@@ -170,8 +170,6 @@ class InMemoryFinalReportRepository(FinalReportRepository):
         if job.recording_id != document.recording.id:
             raise ValueError("job and final report have different recording ids")
         key = job.recording_id.value
-        if key in self._payloads:
-            self._legacy_payloads.setdefault(key, deepcopy(self._payloads[key]))
         self._payloads[key] = build_report_payload(document)
         if self._jobs is not None:
             await self._jobs.save(job)

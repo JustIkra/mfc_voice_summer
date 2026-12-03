@@ -309,6 +309,7 @@ class ApplicationFactory:
             workspace=self.recording_workspace,
             calls=self.calls,
             gateway=self.gateway,
+            archive=self.recording_archive,
         )
         stager = MountedDirectoryAudioStager(
             host_directory=settings.staging_dir, model_directory=settings.container_staging_dir

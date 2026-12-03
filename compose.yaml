@@ -502,6 +502,7 @@ services:
     - .env
     environment:
       <<: *no-auth-bootstrap
+      VOICE_ARCHIVE_DIR: /data/recordings
       VOICE_ASR_URL: http://asr-api:8100
       VOICE_CONTAINER_STAGING_DIR: /data/staging
       VOICE_DB_PATH: /data/db/call-analytics.sqlite3
@@ -532,6 +533,10 @@ services:
       type: bind
     - source: ./.staging
       target: /data/staging
+      type: bind
+    - read_only: true
+      source: /var/recordings-voice-summer
+      target: /data/recordings
       type: bind
 volumes:
   rabbitmq-data:
