@@ -56,8 +56,11 @@ async def _stream_body(
     response: httpx.Response,
     authorize: Callable[[], Awaitable[None]] | None = None,
 ) -> AsyncGenerator[bytes, None]:
+    stream = response.stream
+    if not isinstance(stream, httpx.AsyncByteStream):
+        raise TypeError("Expected an asynchronous upstream stream")
     try:
-        async for chunk in response.aiter_raw():
+        async for chunk in stream:
             if authorize:
                 try:
                     await authorize()
