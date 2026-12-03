@@ -20,6 +20,7 @@ from domain import (
     TimeSpan,
     Transcript,
     TranscriptSegment,
+    TranscriptWord,
 )
 from domain.stereo_dialogue import StereoDialogueAssembler
 
@@ -72,6 +73,74 @@ class StereoAdapterTests(unittest.IsolatedAsyncioTestCase):
                 RecordingId("broken"), AudioBlob(b"", "wav", ChannelLayout.STEREO)
             )
         asr.transcribe.assert_not_awaited()
+
+    async def test_diarizer_trims_to_word_spans_eliminating_padding_overlaps_and_hold_silence(
+        self,
+    ) -> None:
+        stream = BytesIO()
+        with wave.open(stream, "wb") as source:
+            source.setparams((2, 2, 8000, 0, "NONE", "not compressed"))
+            source.writeframes(bytes([1, 2, 3, 4]) * 8000 * 10)
+        audio = AudioBlob(stream.getvalue(), "wav", ChannelLayout.STEREO)
+        rid = RecordingId("padded-stereo")
+        transcript = Transcript(
+            rid,
+            "ru",
+            (
+                TranscriptSegment(
+                    span=TimeSpan.from_seconds(0.0, 6.2),
+                    text="Здравствуйте Подождите",
+                    channel=0,
+                    words=(
+                        TranscriptWord(TimeSpan.from_seconds(0.4, 1.5), "Здравствуйте"),
+                        TranscriptWord(TimeSpan.from_seconds(4.2, 5.8), "Подождите"),
+                    ),
+                ),
+                TranscriptSegment(
+                    span=TimeSpan.from_seconds(1.3, 3.4),
+                    text="Добрый день",
+                    channel=1,
+                    words=(
+                        TranscriptWord(TimeSpan.from_seconds(1.8, 2.3), "Добрый"),
+                        TranscriptWord(TimeSpan.from_seconds(2.3, 2.9), "день"),
+                    ),
+                ),
+            ),
+            "Здравствуйте Добрый день Подождите",
+        )
+        diarized = await StereoSpeakerDiarizer().diarize(audio, transcript)
+        self.assertEqual(
+            [
+                (
+                    s.role,
+                    round(s.span.start.total_seconds(), 2),
+                    round(s.span.end.total_seconds(), 2),
+                    s.text,
+                )
+                for s in diarized.segments
+            ],
+            [
+                (SpeakerRole.OPERATOR, 0.4, 1.5, "Здравствуйте"),
+                (SpeakerRole.CLIENT, 1.8, 2.9, "Добрый день"),
+                (SpeakerRole.OPERATOR, 4.2, 5.8, "Подождите"),
+            ],
+        )
+        ser = AsyncMock(spec=EmotionRecognizer)
+        ser.recognize.side_effect = [
+            EmotionAnalysis(rid, ()),
+            EmotionAnalysis(rid, ()),
+        ]
+        emotions = await StereoEmotionRecognizer(ser).recognize(audio, diarized)
+        op_turns = ser.recognize.await_args_list[0].args[1].segments
+        self.assertEqual(
+            [
+                (round(t.span.start.total_seconds(), 2), round(t.span.end.total_seconds(), 2))
+                for t in op_turns
+            ],
+            [(0.4, 1.5), (4.2, 5.8)],
+        )
+        dialogue = StereoDialogueAssembler().assemble(transcript, diarized, emotions)
+        self.assertEqual(dialogue.overlap_spans, ())
 
 
 if __name__ == "__main__":
