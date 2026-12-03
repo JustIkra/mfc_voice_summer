@@ -85,15 +85,6 @@ class SqliteFinalReportRepository(FinalReportRepository):
         with self._database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(
-                """INSERT OR IGNORE INTO report_history
-                   (call_id,schema_version,generated_at,payload_codec,payload_compressed)
-                   SELECT r.call_id,r.schema_version,r.generated_at,p.payload_codec,
-                          p.payload_compressed
-                   FROM reports r JOIN report_payloads p ON p.call_id=r.call_id
-                   WHERE r.call_id=?""",
-                (recording_id.value,),
-            )
-            connection.execute(
                 """
                 INSERT INTO reports (
                     call_id, schema_version, satisfaction, question_resolved,

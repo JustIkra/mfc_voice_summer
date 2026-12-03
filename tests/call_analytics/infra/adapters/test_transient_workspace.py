@@ -16,13 +16,13 @@ pytestmark = pytest.mark.asyncio
 MSK = timezone(timedelta(hours=3))
 
 
-def _wav(frames: int = 1600) -> bytes:
+def _wav(frames: int = 1600, channels: int = 1) -> bytes:
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as output:
-        output.setnchannels(1)
+        output.setnchannels(channels)
         output.setsampwidth(2)
         output.setframerate(16000)
-        output.writeframes(b"\x01\x00" * frames)
+        output.writeframes(b"\x01\x00" * frames * channels)
     return buffer.getvalue()
 
 
@@ -86,3 +86,56 @@ async def test_workspace_preserves_protected_stale_job_directories(tmp_path: Pat
     assert cleared == 1
     assert workspace.path_for(protected_id).exists()
     assert not workspace.path_for(orphaned_id).exists()
+
+
+def _opus_ogg(channels: int) -> bytes:
+    header = bytearray(28)
+    header[0:4] = b"OggS"
+    header[26] = 1
+    header[27] = 19
+    opus_head = b"OpusHead" + bytes([1, channels]) + b"\x00" * 9
+    return bytes(header) + opus_head
+
+
+async def test_workspace_preserves_stereo_when_preparing_stereo_ogg(tmp_path: Path) -> None:
+    import subprocess
+
+    commands: list[list[str]] = []
+
+    def fake_runner(command: list[str]) -> subprocess.CompletedProcess[bytes]:
+        commands.append(list(command))
+        channels = int(command[command.index("-ac") + 1])
+        Path(command[-1]).write_bytes(_wav(1600, channels=channels))
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    workspace = FilesystemRecordingWorkspace(tmp_path / "staging", "/data/staging", fake_runner)
+    recording_id = RecordingId("cdr:stereo-ogg")
+    prepared = await workspace.prepare(recording_id, [_opus_ogg(channels=2)])
+    audio = await workspace.load_audio(recording_id)
+
+    assert commands[0][commands[0].index("-ac") + 1] == "2"
+    assert prepared.layout is ChannelLayout.STEREO
+    assert audio.layout is ChannelLayout.STEREO
+    with wave.open(io.BytesIO(audio.data), "rb") as decoded:
+        assert decoded.getnchannels() == 2
+
+
+async def test_workspace_keeps_mono_when_preparing_mono_ogg(tmp_path: Path) -> None:
+    import subprocess
+
+    commands: list[list[str]] = []
+
+    def fake_runner(command: list[str]) -> subprocess.CompletedProcess[bytes]:
+        commands.append(list(command))
+        channels = int(command[command.index("-ac") + 1])
+        Path(command[-1]).write_bytes(_wav(1600, channels=channels))
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    workspace = FilesystemRecordingWorkspace(tmp_path / "staging", "/data/staging", fake_runner)
+    recording_id = RecordingId("cdr:mono-ogg")
+    prepared = await workspace.prepare(recording_id, [_opus_ogg(channels=1)])
+    audio = await workspace.load_audio(recording_id)
+
+    assert commands[0][commands[0].index("-ac") + 1] == "1"
+    assert prepared.layout is ChannelLayout.MONO
+    assert audio.layout is ChannelLayout.MONO

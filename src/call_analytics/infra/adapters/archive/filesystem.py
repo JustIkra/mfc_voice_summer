@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import uuid
@@ -17,10 +18,11 @@ from call_analytics.service.ports import (
     RecordingArchiveError,
     RecordingStorageStatus,
 )
-from domain import AudioBlob, RecordingId
+from domain import AudioBlob, ChannelLayout, RecordingId
 
-Encoder = Callable[[Path, Path, str], None]
+Encoder = Callable[[Path, Path, str, int], None]
 Probe = Callable[[Path], bool]
+_BITRATE_RE = re.compile(r"^(\d+)([kKmM]?)$")
 
 
 class DiskUsageResult(Protocol):
@@ -89,8 +91,10 @@ class FilesystemRecordingArchive(RecordingArchive):
             directory.mkdir(parents=True, exist_ok=True, mode=0o755)
             source.write_bytes(audio.data)
             source.chmod(0o600)
+            channels = 2 if audio.layout is ChannelLayout.STEREO else 1
+            target_bitrate = _bitrate_for_channels(self._bitrate, channels)
             try:
-                self._encoder(source, temporary, self._bitrate)
+                self._encoder(source, temporary, target_bitrate, channels)
             except RecordingArchiveError:
                 raise
             except Exception as error:
@@ -171,7 +175,16 @@ def _is_ogg_file(path: Path) -> bool:
         return source.read(4) == b"OggS"
 
 
-def _encode_opus(source: Path, target: Path, bitrate: str) -> None:
+def _bitrate_for_channels(bitrate: str, channels: int) -> str:
+    if channels <= 1:
+        return bitrate
+    match = _BITRATE_RE.fullmatch(bitrate.strip())
+    if match is None:
+        return bitrate
+    return f"{int(match.group(1)) * channels}{match.group(2)}"
+
+
+def _encode_opus(source: Path, target: Path, bitrate: str, channels: int = 1) -> None:
     result = _run(
         [
             "ffmpeg",
@@ -181,7 +194,7 @@ def _encode_opus(source: Path, target: Path, bitrate: str) -> None:
             "-i",
             str(source),
             "-ac",
-            "1",
+            str(channels),
             "-ar",
             "16000",
             "-c:a",
