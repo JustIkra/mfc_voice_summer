@@ -13,7 +13,7 @@ from call_analytics import bootstrap
             (
                 "RabbitMQProcessingQueue",
                 "GrandstreamClient",
-                "QwenReportGenerator",
+                "InklingReportGenerator",
                 "VoiceModelTranscriber",
                 "ProcessingWorker",
                 "GrandstreamSyncService",
@@ -26,7 +26,7 @@ from call_analytics import bootstrap
         (
             "build_sync_application",
             (
-                "QwenReportGenerator",
+                "InklingReportGenerator",
                 "VoiceModelTranscriber",
                 "ProcessingWorker",
                 "DashboardService",
@@ -37,7 +37,7 @@ from call_analytics import bootstrap
             "build_backfill_application",
             (
                 "RabbitMQProcessingQueue",
-                "QwenReportGenerator",
+                "InklingReportGenerator",
                 "VoiceModelTranscriber",
                 "ProcessingWorker",
                 "GrandstreamSyncService",

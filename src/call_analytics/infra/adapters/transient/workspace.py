@@ -131,17 +131,18 @@ class FilesystemRecordingWorkspace(RecordingWorkspace, ArtifactStore, CallRecord
         job_directory = self.path_for(call_id)
         job_directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
+            channels = 2 if all(_is_stereo_audio(part) for part in parts) else 1
             frames = [
-                self._normalized_frames(job_directory, index, part)
+                self._normalized_frames(job_directory, index, part, channels)
                 for index, part in enumerate(parts)
             ]
             temporary = job_directory / "source.tmp.wav"
             source = job_directory / "source.wav"
-            frame_count = sum(len(item) // 2 for item in frames)
+            frame_count = sum(len(item) // (2 * channels) for item in frames)
             if frame_count <= 0:
                 raise InvalidRecordingError("recording has zero duration")
             with wave.open(str(temporary), "wb") as output:
-                output.setnchannels(1)
+                output.setnchannels(channels)
                 output.setsampwidth(2)
                 output.setframerate(16000)
                 for item in frames:
@@ -150,15 +151,17 @@ class FilesystemRecordingWorkspace(RecordingWorkspace, ArtifactStore, CallRecord
             source.chmod(0o600)
             return PreparedAudio(
                 duration=timedelta(seconds=frame_count / 16000),
-                layout=ChannelLayout.MONO,
+                layout=ChannelLayout.STEREO if channels == 2 else ChannelLayout.MONO,
                 codec="wav",
             )
         except Exception:
             shutil.rmtree(job_directory, ignore_errors=True)
             raise
 
-    def _normalized_frames(self, directory: Path, index: int, content: bytes) -> bytes:
-        direct = _read_normalized_pcm(content)
+    def _normalized_frames(
+        self, directory: Path, index: int, content: bytes, channels: int
+    ) -> bytes:
+        direct = _read_normalized_pcm(content, channels)
         if direct is not None:
             return direct
         source = directory / f"part-{index:03d}.input"
@@ -173,7 +176,7 @@ class FilesystemRecordingWorkspace(RecordingWorkspace, ArtifactStore, CallRecord
                 "-i",
                 str(source),
                 "-ac",
-                "1",
+                str(channels),
                 "-ar",
                 "16000",
                 "-c:a",
@@ -183,7 +186,7 @@ class FilesystemRecordingWorkspace(RecordingWorkspace, ArtifactStore, CallRecord
         )
         if result.returncode != 0 or not normalized.is_file():
             raise InvalidRecordingError("ffmpeg rejected recording part")
-        frames = _read_normalized_pcm(normalized.read_bytes())
+        frames = _read_normalized_pcm(normalized.read_bytes(), channels)
         if frames is None:
             raise InvalidRecordingError("normalized recording is invalid")
         return frames
@@ -192,7 +195,9 @@ class FilesystemRecordingWorkspace(RecordingWorkspace, ArtifactStore, CallRecord
         source = self.path_for(call_id) / "source.wav"
         if not source.is_file():
             raise InvalidRecordingError(f"prepared recording {call_id.value} is absent")
-        return AudioBlob(data=source.read_bytes(), codec="wav", layout=ChannelLayout.MONO)
+        data = source.read_bytes()
+        layout = ChannelLayout.STEREO if _is_stereo_wav(data) else ChannelLayout.MONO
+        return AudioBlob(data=data, codec="wav", layout=layout)
 
     def _clear_files(self, call_id: RecordingId) -> None:
         shutil.rmtree(self.path_for(call_id), ignore_errors=True)
@@ -228,11 +233,43 @@ def _workspace_key(call_id: RecordingId) -> str:
     return hashlib.sha256(call_id.value.encode()).hexdigest()
 
 
-def _read_normalized_pcm(content: bytes) -> bytes | None:
+def _is_stereo_audio(content: bytes) -> bool:
+    return _is_stereo_wav(content) or _is_stereo_opus_ogg(content)
+
+
+def _is_stereo_opus_ogg(content: bytes) -> bool:
+    if len(content) < 28 or content[:4] != b"OggS":
+        return False
+    segment_count = content[26]
+    payload_offset = 27 + segment_count
+    if payload_offset + 10 > len(content):
+        return False
+    return (
+        content[payload_offset : payload_offset + 8] == b"OpusHead"
+        and content[payload_offset + 9] == 2
+    )
+
+
+def _is_stereo_wav(content: bytes) -> bool:
+    # wave.open cannot inspect compressed WAVs that ffmpeg can decode.
+    if content[:4] != b"RIFF" or content[8:12] != b"WAVE":
+        return False
+    offset = 12
+    while offset + 8 <= len(content):
+        chunk = content[offset : offset + 4]
+        size = int.from_bytes(content[offset + 4 : offset + 8], "little")
+        offset += 8
+        if chunk == b"fmt ":
+            return size >= 16 and content[offset + 2 : offset + 4] == b"\x02\x00"
+        offset += size + size % 2
+    return False
+
+
+def _read_normalized_pcm(content: bytes, channels: int) -> bytes | None:
     try:
         with wave.open(io.BytesIO(content), "rb") as source:
             if (
-                source.getnchannels() != 1
+                source.getnchannels() != channels
                 or source.getsampwidth() != 2
                 or source.getframerate() != 16000
                 or source.getcomptype() != "NONE"

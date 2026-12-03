@@ -23,10 +23,12 @@ from call_analytics.service.ports import (
     Transcriber,
     TranscriberError,
 )
+from call_analytics.service.ports.stereo import StereoProcessingPorts
 from domain import (
     AudioBlob,
     CallProcessingJob,
     CallRecording,
+    ChannelLayout,
     FinalReportDocument,
     JobStage,
     JobStatus,
@@ -78,7 +80,9 @@ class CallProcessingService(CallProcessingPipeline):
         calls: CallRepository | None = None,
         final_reports: FinalReportRepository | None = None,
         workspace: RecordingWorkspace | None = None,
+        stereo: StereoProcessingPorts | None = None,
     ) -> None:
+        self._stereo = stereo
         self._source = source
         self._transcriber = transcriber
         self._diarizer = diarizer
@@ -175,7 +179,12 @@ class CallProcessingService(CallProcessingPipeline):
     ) -> FinalReportDocument | None:
         if stage is JobStage.TRANSCRIBE:
             audio = await self._fetch_audio(recording_id)
-            transcript = await self._transcriber.transcribe(recording_id, audio)
+            transcriber = (
+                self._stereo.transcriber
+                if self._stereo and audio.layout is ChannelLayout.STEREO
+                else self._transcriber
+            )
+            transcript = await transcriber.transcribe(recording_id, audio)
             recording = await self._load_recording(recording_id)
             transcript = clean_transcript(transcript, recording.duration)
             if not transcript.full_text.strip():
@@ -188,7 +197,14 @@ class CallProcessingService(CallProcessingPipeline):
                 raise _StageExecutionError(
                     "MISSING_ARTIFACT", f"артефакт transcript отсутствует для {recording_id.value}"
                 )
-            diarized = await self._diarizer.diarize(audio, stored_transcript)
+            diarizer = self._diarizer
+            if (
+                self._stereo
+                and audio.layout is ChannelLayout.STEREO
+                and all(s.channel in (0, 1) for s in stored_transcript.segments)
+            ):
+                diarizer = self._stereo.diarizer
+            diarized = await diarizer.diarize(audio, stored_transcript)
             await self._artifacts.save_diarization(diarized)
         elif stage is JobStage.EMOTION:
             audio = await self._fetch_audio(recording_id)
@@ -197,7 +213,12 @@ class CallProcessingService(CallProcessingPipeline):
                 raise _StageExecutionError(
                     "MISSING_ARTIFACT", f"артефакт diarization отсутствует для {recording_id.value}"
                 )
-            emotion = await self._emotion_recognizer.recognize(audio, stored_diarized)
+            recognizer = (
+                self._stereo.emotion_recognizer
+                if self._stereo and stored_diarized.roles_from_channels
+                else self._emotion_recognizer
+            )
+            emotion = await recognizer.recognize(audio, stored_diarized)
             await self._artifacts.save_emotion(emotion)
         elif stage is JobStage.REPORT:
             stored_transcript = await self._artifacts.load_transcript(recording_id)
@@ -213,9 +234,12 @@ class CallProcessingService(CallProcessingPipeline):
             stored_transcript = clean_transcript(stored_transcript, recording.duration)
             if not stored_transcript.full_text.strip():
                 raise _EmptyRecordingError
-            report = await self._report_generator.generate(
-                stored_transcript, stored_diarized, stored_emotion
+            generator = (
+                self._stereo.report_generator
+                if self._stereo and stored_diarized.roles_from_channels
+                else self._report_generator
             )
+            report = await generator.generate(stored_transcript, stored_diarized, stored_emotion)
             if self._final_reports is not None:
                 return FinalReportDocument(
                     recording=recording,

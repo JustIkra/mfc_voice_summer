@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import cast
 
 from call_analytics.infra.adapters.sqlite.database import SqliteDatabase
 from call_analytics.infra.adapters.sqlite.serialization import (
     compress_payload,
     decompress_payload,
+    encode_json,
 )
 from call_analytics.service.ports import FinalReportRepository
 from domain import (
@@ -85,15 +85,6 @@ class SqliteFinalReportRepository(FinalReportRepository):
         with self._database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(
-                """INSERT OR IGNORE INTO report_history
-                   (call_id,schema_version,generated_at,payload_codec,payload_compressed)
-                   SELECT r.call_id,r.schema_version,r.generated_at,p.payload_codec,
-                          p.payload_compressed
-                   FROM reports r JOIN report_payloads p ON p.call_id=r.call_id
-                   WHERE r.call_id=?""",
-                (recording_id.value,),
-            )
-            connection.execute(
                 """
                 INSERT INTO reports (
                     call_id, schema_version, satisfaction, question_resolved,
@@ -149,8 +140,10 @@ class SqliteFinalReportRepository(FinalReportRepository):
                 (
                     job.status.value,
                     sum(job.attempts.values()),
-                    _json([stage.value for stage in STAGE_ORDER if stage in job.completed_stages]),
-                    _json(
+                    encode_json(
+                        [stage.value for stage in STAGE_ORDER if stage in job.completed_stages]
+                    ),
+                    encode_json(
                         {
                             stage.value: job.attempts[stage]
                             for stage in STAGE_ORDER
@@ -186,10 +179,6 @@ class SqliteFinalReportRepository(FinalReportRepository):
         if codec != "zlib":
             raise ValueError(f"unsupported report payload codec {codec}")
         return decompress_payload(bytes(row["payload_compressed"]))
-
-
-def _json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 __all__ = ["SqliteFinalReportRepository"]

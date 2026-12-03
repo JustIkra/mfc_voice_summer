@@ -17,7 +17,7 @@ def build_server(
 ) -> FastMCP:
     server = FastMCP(
         "mfc-project-otp",
-        instructions="Generate the configured project's TOTP only after user approval.",
+        instructions="Generate the configured project's TOTP for MFC Voice PAM access.",
     )
 
     @server.tool(

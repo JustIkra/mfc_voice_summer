@@ -17,8 +17,6 @@ from auth.gateway import AuthVerifier
 from auth.integration import authorize_request, install_access_control
 from auth.service import AuthService
 from call_analytics.bootstrap import MSK, ApplicationFactory, AppSettings
-from call_analytics.infra.adapters.reporting import ReportLabReportRenderer
-from call_analytics.report_view import render_legacy_report_pdf
 from call_analytics.service import DashboardService
 from call_analytics.service.dashboard import CallPageRequest, DashboardFilter
 from domain import RecordingId
@@ -55,7 +53,6 @@ def create_app(
         factory=factory or (lambda: builder.web().dashboard),
         clock=clock or (lambda: datetime.now(MSK)),
     )
-    renderer = ReportLabReportRenderer()
     app = FastAPI(title="MFC Call Quality Dashboard", version="1.0.0")
     install_access_control(
         app,
@@ -209,15 +206,9 @@ def create_app(
     async def get_report_pdf(call_id: str, version: str = "current") -> Response:
         if version not in {"current", "legacy"}:
             raise HTTPException(status_code=400, detail="invalid report version")
-        payload = await dashboard().report(RecordingId(call_id), version)
-        if payload is None:
-            raise HTTPException(status_code=404, detail="report not found")
         content = await dashboard().report_pdf(RecordingId(call_id), version)
         if content is None:
-            if version == "legacy":
-                content = render_legacy_report_pdf(payload)
-            else:
-                content = await renderer.render_payload(payload)
+            raise HTTPException(status_code=404, detail="report not found")
         return Response(
             content=content,
             media_type="application/pdf",

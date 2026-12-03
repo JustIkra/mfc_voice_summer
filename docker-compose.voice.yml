@@ -51,6 +51,7 @@ services:
     environment:
       VOICE_DB_PATH: /data/db/call-analytics.sqlite3
       VOICE_STAGING_DIR: /data/staging
+      VOICE_ARCHIVE_DIR: /data/recordings
       VOICE_ASR_URL: http://asr-api:8100
       VOICE_DIARIZATION_URL: http://diarization-api:8100
       VOICE_EMOTION_URL: http://emotion-api:8100
@@ -67,6 +68,7 @@ services:
     volumes:
       - ./.data:/data/db
       - ./.staging:/data/staging
+      - /var/recordings-voice-summer:/data/recordings:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:

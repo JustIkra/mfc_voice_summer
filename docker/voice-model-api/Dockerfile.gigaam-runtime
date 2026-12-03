@@ -1,0 +1,9 @@
+ARG MODEL_BASE_IMAGE
+FROM ${MODEL_BASE_IMAGE} AS runtime
+
+ARG SOURCE_REVISION
+LABEL org.opencontainers.image.revision=${SOURCE_REVISION}
+
+COPY gigaam-runtime/ /opt/gigaam-runtime/
+COPY app.py asr_fallback.py diarization_output.py gigaam_backend.py logging_config.py /app/
+ENV PYTHONPATH=/opt/gigaam-runtime

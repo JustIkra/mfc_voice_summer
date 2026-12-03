@@ -4,7 +4,7 @@ from pathlib import Path
 import yaml
 
 
-def test_auth_service_is_private_healthchecked_and_receives_only_own_secret_file() -> None:
+def test_auth_service_is_private_healthchecked_and_receives_bootstrap_settings() -> None:
     services = yaml.safe_load(Path("compose.yaml").read_text())["services"]
     auth = services.get("auth-api")
     assert auth is not None
@@ -12,7 +12,12 @@ def test_auth_service_is_private_healthchecked_and_receives_only_own_secret_file
     assert not auth.get("ports")
     assert auth["healthcheck"]["test"]
     assert auth["environment"]["VOICE_AUTH_DB_PATH"] == "/data/db/auth.sqlite3"
-    assert auth["env_file"] == ["${VOICE_AUTH_ENV_FILE:-.env.auth}"]
+    assert "env_file" not in auth
+    for variable in ("VOICE_AUTH_ADMIN_PASSWORD_HASH", "VOICE_AUTH_ADMIN_INITIAL_PASSWORD"):
+        assert auth["environment"][variable] == f"${{{variable}:-}}"
+        for service in services.values():
+            if ".env" in service.get("env_file", []):
+                assert service["environment"][variable] == ""
     assert services["web"]["environment"]["VOICE_AUTH_URL"] == "http://auth-api:8104"
     assert services["web"]["environment"]["VOICE_AUTH_REQUIRED"] == "yes"
     assert services["web"]["depends_on"]["auth-api"]["condition"] == "service_healthy"

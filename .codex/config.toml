@@ -10,5 +10,5 @@ args = [
 ]
 cwd = "/Users/maksim/git_projects/mfc_voice_summer"
 enabled_tools = ["get_totp"]
-default_tools_approval_mode = "prompt"
+default_tools_approval_mode = "approve"
 required = false

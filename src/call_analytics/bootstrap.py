@@ -10,13 +10,22 @@ from auth.gateway import AuthVerifier, HttpAuthGateway
 from call_analytics.infra.adapters.archive import FilesystemRecordingArchive
 from call_analytics.infra.adapters.grandstream import GrandstreamClient
 from call_analytics.infra.adapters.model_api import (
+    InklingReportGenerator,
     MountedDirectoryAudioStager,
-    QwenReportGenerator,
     VoiceModelDiarizer,
     VoiceModelEmotionRecognizer,
     VoiceModelTranscriber,
 )
+from call_analytics.infra.adapters.model_api.stereo import (
+    StereoEmotionRecognizer,
+    StereoSpeakerDiarizer,
+    StereoTranscriber,
+)
+from call_analytics.infra.adapters.model_api.stereo_report import (
+    StereoInklingReportGenerator,
+)
 from call_analytics.infra.adapters.queue import RabbitMQProcessingQueue
+from call_analytics.infra.adapters.reporting import ReportLabReportRenderer
 from call_analytics.infra.adapters.sqlite import (
     SqliteCallRepository,
     SqliteDashboardRepository,
@@ -25,6 +34,7 @@ from call_analytics.infra.adapters.sqlite import (
     SqliteSyncRunRepository,
 )
 from call_analytics.infra.adapters.transient import FilesystemRecordingWorkspace
+from call_analytics.report_view import render_legacy_report_pdf
 from call_analytics.service import (
     CallProcessingService,
     DashboardService,
@@ -47,6 +57,8 @@ from call_analytics.service.ports import (
     RecordingWorkspace,
     SyncRunRepository,
 )
+from call_analytics.service.ports.stereo import StereoProcessingPorts
+from domain.stereo_dialogue import StereoDialogueAssembler
 
 MSK = timezone(timedelta(hours=3))
 
@@ -63,10 +75,10 @@ class AppSettings:
     asr_url: str = "http://127.0.0.1:8101"
     diarization_url: str = "http://127.0.0.1:8102"
     emotion_url: str = "http://127.0.0.1:8103"
-    qwen_base_url: str = "http://127.0.0.1:8000/v1"
-    qwen_model: str = "qwen3.8-27b"
-    qwen_report_timeout_seconds: int = 600
-    qwen_report_max_tokens: int = 16384
+    inkling_base_url: str = "http://127.0.0.1:8080/v1"
+    inkling_model: str = "inkling"
+    inkling_report_timeout_seconds: int = 600
+    inkling_report_max_tokens: int = 16384
     container_staging_dir: str = "/data/staging"
     rabbitmq_url: str | None = None
     rabbitmq_queue_name: str = "voice.recordings"
@@ -102,10 +114,12 @@ class AppSettings:
             asr_url=os.getenv("VOICE_ASR_URL", "http://127.0.0.1:8101"),
             diarization_url=os.getenv("VOICE_DIARIZATION_URL", "http://127.0.0.1:8102"),
             emotion_url=os.getenv("VOICE_EMOTION_URL", "http://127.0.0.1:8103"),
-            qwen_base_url=os.getenv("VOICE_QWEN_BASE_URL", "http://127.0.0.1:8000/v1"),
-            qwen_model=os.getenv("VOICE_QWEN_MODEL", "qwen3.8-27b"),
-            qwen_report_timeout_seconds=int(os.getenv("VOICE_QWEN_REPORT_TIMEOUT_SECONDS", "600")),
-            qwen_report_max_tokens=int(os.getenv("VOICE_QWEN_REPORT_MAX_TOKENS", "16384")),
+            inkling_base_url=os.getenv("VOICE_INKLING_BASE_URL") or "http://127.0.0.1:8080/v1",
+            inkling_model=os.getenv("VOICE_INKLING_MODEL", "inkling"),
+            inkling_report_timeout_seconds=int(
+                os.getenv("VOICE_INKLING_REPORT_TIMEOUT_SECONDS", "600")
+            ),
+            inkling_report_max_tokens=int(os.getenv("VOICE_INKLING_REPORT_MAX_TOKENS", "16384")),
             container_staging_dir=os.getenv(
                 "VOICE_CONTAINER_STAGING_DIR",
                 "/data/staging",
@@ -272,6 +286,8 @@ class ApplicationFactory:
             reports=self.final_reports,
             sync_runs=self.sync_runs,
             archive=self.recording_archive,
+            render_current_pdf=ReportLabReportRenderer().render_payload,
+            render_legacy_pdf=render_legacy_report_pdf,
         )
 
     @cached_property
@@ -293,24 +309,38 @@ class ApplicationFactory:
             workspace=self.recording_workspace,
             calls=self.calls,
             gateway=self.gateway,
+            archive=self.recording_archive,
         )
         stager = MountedDirectoryAudioStager(
             host_directory=settings.staging_dir, model_directory=settings.container_staging_dir
         )
+        asr = VoiceModelTranscriber(base_url=settings.asr_url, audio_stager=stager)
+        ser = VoiceModelEmotionRecognizer(base_url=settings.emotion_url, audio_stager=stager)
         pipeline = CallProcessingService(
             source=source,
-            transcriber=VoiceModelTranscriber(base_url=settings.asr_url, audio_stager=stager),
+            transcriber=asr,
             diarizer=VoiceModelDiarizer(base_url=settings.diarization_url, audio_stager=stager),
-            emotion_recognizer=VoiceModelEmotionRecognizer(
-                base_url=settings.emotion_url, audio_stager=stager
+            emotion_recognizer=ser,
+            stereo=StereoProcessingPorts(
+                StereoTranscriber(asr),
+                StereoSpeakerDiarizer(),
+                StereoEmotionRecognizer(ser),
+                StereoInklingReportGenerator(
+                    base_url=settings.inkling_base_url,
+                    model=settings.inkling_model,
+                    clock=lambda: datetime.now(MSK),
+                    assembler=StereoDialogueAssembler(),
+                    timeout_seconds=settings.inkling_report_timeout_seconds,
+                    max_tokens=settings.inkling_report_max_tokens,
+                ),
             ),
-            report_generator=QwenReportGenerator(
-                base_url=settings.qwen_base_url,
-                model=settings.qwen_model,
+            report_generator=InklingReportGenerator(
+                base_url=settings.inkling_base_url,
+                model=settings.inkling_model,
                 clock=lambda: datetime.now(MSK),
                 assembler=DialogueAssembler(),
-                timeout_seconds=settings.qwen_report_timeout_seconds,
-                max_tokens=settings.qwen_report_max_tokens,
+                timeout_seconds=settings.inkling_report_timeout_seconds,
+                max_tokens=settings.inkling_report_max_tokens,
             ),
             jobs=self.calls,
             artifacts=self.recording_workspace,

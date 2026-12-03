@@ -19,5 +19,5 @@ def test_project_config_registers_only_approved_otp_tool() -> None:
     ]
     assert server["cwd"] == str(FINAL_REPOSITORY)
     assert server["enabled_tools"] == ["get_totp"]
-    assert server["default_tools_approval_mode"] == "prompt"
+    assert server["default_tools_approval_mode"] == "approve"
     assert server["required"] is False

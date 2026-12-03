@@ -8,7 +8,6 @@ __pycache__/
 .env
 .env.*
 !.env.example
-!.env.*.example
 .data/
 .memory-base
 .recordings/
@@ -22,3 +21,10 @@ model-cache/
 
 .certs/
 .certs
+
+# Markdown documentation stays local except at the project root.
+*.[mM][dD]
+!/*.[mM][dD]
+
+# Local agent instructions for this checkout.
+/AGENTS.md

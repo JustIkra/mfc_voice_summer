@@ -28,6 +28,7 @@ class DiarizedTranscript:
     recording_id: RecordingId
     segments: tuple[DiarizedSegment, ...]
     overlap_spans: tuple[TimeSpan, ...] = field(default_factory=tuple)
+    roles_from_channels: bool = False
 
 
 __all__ = ["DiarizedSegment", "DiarizedTranscript", "SpeakerRole"]

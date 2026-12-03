@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -115,11 +115,15 @@ class DashboardService:
         reports: FinalReportRepository,
         sync_runs: SyncRunRepository,
         archive: RecordingArchive,
+        render_current_pdf: Callable[[dict[str, object]], Awaitable[bytes]],
+        render_legacy_pdf: Callable[[dict[str, object]], bytes],
     ) -> None:
         self._dashboard = dashboard
         self._reports = reports
         self._sync_runs = sync_runs
         self._archive = archive
+        self._render_current_pdf = render_current_pdf
+        self._render_legacy_pdf = render_legacy_pdf
 
     async def summary(self, filters: DashboardFilter) -> DashboardSummary:
         return await self._dashboard.summary(filters)
@@ -133,19 +137,22 @@ class DashboardService:
     async def calls(self, request: CallPageRequest) -> CallPage:
         return await self._dashboard.list_calls(request)
 
+    async def _load_report_payload(
+        self, recording_id: RecordingId, version: str
+    ) -> dict[str, object] | None:
+        if version == "current":
+            return await self._reports.load_payload(recording_id)
+        if version == "legacy":
+            return await self._reports.load_legacy_payload(recording_id)
+        raise ValueError("invalid report version")
+
     async def report(
         self, recording_id: RecordingId, version: str = "current"
     ) -> dict[str, object] | None:
-        if version not in {"current", "legacy"}:
-            raise ValueError("invalid report version")
-        current = await self._reports.load_payload(recording_id)
-        stored = (
-            await self._reports.load_legacy_payload(recording_id)
-            if version == "legacy"
-            else current
-        )
+        stored = await self._load_report_payload(recording_id, version)
         if stored is None:
             return None
+        current = stored if version == "current" else await self._reports.load_payload(recording_id)
         payload = dict(stored)
         legacy_date = await self._reports.load_legacy_generated_at(recording_id)
         base = f"/api/calls/{quote(recording_id.value, safe='')}"
@@ -174,7 +181,15 @@ class DashboardService:
         return payload
 
     async def report_pdf(self, recording_id: RecordingId, version: str = "current") -> bytes | None:
-        return await self._reports.load_pdf(recording_id, version)
+        payload = await self._load_report_payload(recording_id, version)
+        if payload is None:
+            return None
+        stored = await self._reports.load_pdf(recording_id, version)
+        if stored is not None:
+            return stored
+        if version == "legacy":
+            return self._render_legacy_pdf(payload)
+        return await self._render_current_pdf(payload)
 
     async def audio_file(self, recording_id: RecordingId) -> ArchivedRecordingFile | None:
         if await self._reports.load_payload(recording_id) is None:
