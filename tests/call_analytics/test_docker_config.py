@@ -56,10 +56,9 @@ def test_runtime_mounts_recording_archive_with_least_privilege() -> None:
     assert "./.staging:/data/staging" in sync_volumes
     assert "/var/recordings-voice-summer:/data/recordings:ro" in web_volumes
     assert "/var/recordings-voice-summer:/data/recordings" in sync_volumes
-    assert "/var/recordings-voice-summer:/data/recordings:ro" in worker_volumes
+    assert all("/data/recordings" not in item for item in worker_volumes)
     assert web["environment"]["VOICE_ARCHIVE_DIR"] == "/data/recordings"
     assert sync["environment"]["VOICE_ARCHIVE_DIR"] == "/data/recordings"
-    assert worker["environment"]["VOICE_ARCHIVE_DIR"] == "/data/recordings"
     serialized = Path("docker-compose.voice.yml").read_text(encoding="utf-8")
     assert "/media/audio" not in serialized
     assert "VOICE_UPLOADS_DIR" not in serialized

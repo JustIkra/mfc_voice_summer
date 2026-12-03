@@ -131,7 +131,7 @@ class FilesystemRecordingWorkspace(RecordingWorkspace, ArtifactStore, CallRecord
         job_directory = self.path_for(call_id)
         job_directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
-            channels = 2 if all(_is_stereo_audio(part) for part in parts) else 1
+            channels = 2 if all(_is_stereo_wav(part) for part in parts) else 1
             frames = [
                 self._normalized_frames(job_directory, index, part, channels)
                 for index, part in enumerate(parts)
@@ -231,23 +231,6 @@ class FilesystemRecordingWorkspace(RecordingWorkspace, ArtifactStore, CallRecord
 
 def _workspace_key(call_id: RecordingId) -> str:
     return hashlib.sha256(call_id.value.encode()).hexdigest()
-
-
-def _is_stereo_audio(content: bytes) -> bool:
-    return _is_stereo_wav(content) or _is_stereo_opus_ogg(content)
-
-
-def _is_stereo_opus_ogg(content: bytes) -> bool:
-    if len(content) < 28 or content[:4] != b"OggS":
-        return False
-    segment_count = content[26]
-    payload_offset = 27 + segment_count
-    if payload_offset + 10 > len(content):
-        return False
-    return (
-        content[payload_offset : payload_offset + 8] == b"OpusHead"
-        and content[payload_offset + 9] == 2
-    )
 
 
 def _is_stereo_wav(content: bytes) -> bool:

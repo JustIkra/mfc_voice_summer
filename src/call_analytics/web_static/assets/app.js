@@ -685,7 +685,7 @@ function renderReport(report, { preserveAudio = false, legacy = false } = {}) {
         ${renderEmotionRole("Оператор", emotional.operator_emotions, true)}
       </div>
     </section>`}
-    <section class="report-section"><h3>Расшифровка</h3><div class="transcript">${transcript.map(renderTranscript).join("") || '<div class="empty">Расшифровка отсутствует.</div>'}</div></section>`;
+    <section class="report-section"><h3>Расшифровка</h3>${renderTranscript(transcript)}</section>`;
   const player = nodes.reportContent.querySelector(".recording-player");
   const audio = player?.querySelector("audio");
   const body = nodes.reportContent.querySelector("[data-report-body]");
@@ -784,9 +784,23 @@ function initializeAudioPlayer() {
   renderState();
 }
 
-function renderTranscript(segment) {
-  const start = formatDuration(Math.floor(Number(segment.start_seconds) || 0));
-  return `<article class="utterance"><span class="utterance-time">${start}</span><div><strong>${labels[segment.speaker] || "Роль не определена"}</strong><p>${escapeHtml(segment.text || "")}</p></div></article>`;
+function renderTranscript(segments) {
+  if (!segments.length) return '<div class="empty">Расшифровка отсутствует.</div>';
+  const ends = { operator: -Infinity, client: -Infinity };
+  const time = (value) => Number.isFinite(value) && value >= 0 ? formatDuration(Math.floor(value)) : "—";
+  const rows = [...segments].sort((a, b) => a.start_seconds - b.start_seconds).map((segment) => {
+    const { speaker, start_seconds: start, end_seconds: end } = segment;
+    const known = speaker === "operator" || speaker === "client";
+    let note = known ? "" : "Роль не определена";
+    if (known && Number.isFinite(start) && Number.isFinite(end) && end > start) {
+      if (start < ends[speaker === "client" ? "operator" : "client"]) note = "Интервалы пересекаются";
+      ends[speaker] = Math.max(ends[speaker], end);
+    }
+    const content = `<span class="utterance-time">${time(start)}–${time(end)}</span>${note ? `<small>${note}</small>` : ""}<p>${escapeHtml(segment.text || "")}</p>`;
+    if (!known) return `<tr><td colspan="2">${content}</td></tr>`;
+    return speaker === "operator" ? `<tr><td>${content}</td><td></td></tr>` : `<tr><td></td><td>${content}</td></tr>`;
+  });
+  return `<table class="transcript-table" aria-label="Расшифровка"><thead><tr><th scope="col">Оператор</th><th scope="col">Клиент</th></tr></thead><tbody>${rows.join("")}</tbody></table>`;
 }
 
 function renderEmotionRole(title, emotions = [], legacy = false) {

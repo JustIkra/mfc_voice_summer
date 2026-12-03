@@ -41,6 +41,75 @@ python_version = "3.12"
 strict = true
 mypy_path = "src"
 
+[tool.importlinter]
+root_packages = ["domain", "call_analytics", "auth"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Analytics Clean Architecture layers"
+type = "layers"
+layers = [
+    "call_analytics.web : call_analytics.dev_web : call_analytics.worker_app : call_analytics.sync_app : call_analytics.backfill_after_queue_app : call_analytics.regression_audio : call_analytics.bootstrap",
+    "call_analytics.infra : call_analytics.report_view",
+    "call_analytics.service",
+    "domain",
+]
+
+[[tool.importlinter.contracts]]
+name = "Auth Clean Architecture layers"
+type = "layers"
+layers = [
+    "auth.integration",
+    "auth.web",
+    "auth.bootstrap",
+    "auth.database : auth.gateway",
+    "auth.repositories",
+    "auth.service",
+    "auth.ports : auth.passwords",
+    "auth.domain",
+]
+
+[[tool.importlinter.contracts]]
+name = "Domain and application layers stay framework-free"
+type = "forbidden"
+source_modules = [
+    "domain",
+    "call_analytics.service",
+    "auth.domain",
+    "auth.ports",
+    "auth.passwords",
+    "auth.service",
+]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "uvicorn",
+    "pydantic",
+    "aio_pika",
+    "aiormq",
+    "reportlab",
+    "sqlite3",
+    "httpx",
+    "httpx2",
+]
+
+[[tool.importlinter.contracts]]
+name = "Analytics adapters do not depend on auth contour"
+type = "forbidden"
+source_modules = [
+    "domain",
+    "call_analytics.service",
+    "call_analytics.infra",
+    "call_analytics.report_view",
+]
+forbidden_modules = ["auth"]
+
+[[tool.importlinter.contracts]]
+name = "Auth contour does not depend on call analytics"
+type = "forbidden"
+source_modules = ["auth"]
+forbidden_modules = ["call_analytics", "domain"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]

@@ -18,8 +18,17 @@ test("dashboard counts use Russian plural forms", async () => {
 test("transcript timestamps use minutes and seconds", async () => {
   const app = dashboard();
   await flush();
-  const html = app.evaluate('renderTranscript({ start_seconds: 73.4, speaker: "operator", text: "Добрый день" })');
-  assert.match(html, /utterance-time">01:13</);
+  const html = app.evaluate(`renderTranscript([
+    { start_seconds: 73.4, end_seconds: 80, speaker: "operator", text: "Первый" },
+    { start_seconds: 74, end_seconds: 75, speaker: "client", text: "<Да>" },
+    { start_seconds: 80, end_seconds: 81, speaker: "client", text: "Следующий" },
+    { start_seconds: 82, end_seconds: 83, speaker: "unknown", text: "Другой" }
+  ])`);
+  assert.match(html, /01:13–01:20/);
+  assert.match(html, /Первый<\/p><\/td><td><\/td>/);
+  assert.match(html, /<td><\/td><td>.*&lt;Да&gt;/s);
+  assert.equal(html.split("Интервалы пересекаются").length - 1, 1);
+  assert.match(html, /colspan="2".*Роль не определена/s);
 });
 
 

@@ -4,7 +4,7 @@ import gc
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import librosa
 import numpy as np
@@ -18,9 +18,11 @@ from gigaam_backend import ASR_MODEL as GIGAAM_ASR_MODEL
 from gigaam_backend import EMOTION_MODEL as GIGAAM_EMOTION_MODEL
 from gigaam_backend import GigaAMBackend
 from logging_config import get_logger
-from pyannote.audio import Pipeline
 from pydantic import BaseModel
 from transformers import AutoFeatureExtractor, AutoModelForAudioClassification
+
+if TYPE_CHECKING:
+    from pyannote.audio import Pipeline
 
 ASR_MODEL = os.getenv("ASR_MODEL", "large-v3-turbo")
 DIARIZATION_MODEL = os.getenv("DIARIZATION_MODEL", "pyannote/speaker-diarization-3.1")
@@ -75,6 +77,8 @@ def assert_service(expected: Literal["asr", "diarization", "emotion"]) -> None:
 
 
 def load_diarization_pipeline(token: str) -> Pipeline:
+    from pyannote.audio import Pipeline
+
     try:
         pipeline = Pipeline.from_pretrained(DIARIZATION_MODEL, token=token)
     except TypeError:

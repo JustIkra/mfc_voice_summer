@@ -147,9 +147,7 @@ async def test_finalize_rolls_back_report_when_status_update_fails(tmp_path: Pat
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "memory"])
-async def test_reprocessing_overwrites_without_creating_history(
-    tmp_path: Path, backend: str
-) -> None:
+async def test_reprocessing_keeps_first_payload(tmp_path: Path, backend: str) -> None:
     from dataclasses import replace
 
     from call_analytics.infra.adapters.in_memory.repositories import InMemoryFinalReportRepository
@@ -180,7 +178,9 @@ async def test_reprocessing_overwrites_without_creating_history(
                 ),
             ),
         )
-    assert await reports.load_legacy_payload(RID) is None
+    legacy = await reports.load_legacy_payload(RID)
+    assert legacy["analysis"]["summary"] == "Вопрос решён."
+    assert legacy["generated_at"] == NOW.isoformat()
     assert (await reports.load_payload(RID))["analysis"]["summary"] == "Новый 2"
 
 
