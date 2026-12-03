@@ -96,7 +96,7 @@ def clean_transcript(transcript: Transcript, duration: timedelta | None = None) 
         for word in source_words:
             word_span = clip(
                 TimeSpan(max(span.start, word.span.start), min(span.end, word.span.end)),
-                allow_point=span.start <= word.span.start == word.span.end <= span.end,
+                allow_point=span.start <= word.span.start == word.span.end < span.end,
             )
             word_text = clean_text(word.text)
             if word_span is not None and word_text:

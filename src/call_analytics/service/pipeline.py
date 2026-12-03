@@ -197,11 +197,13 @@ class CallProcessingService(CallProcessingPipeline):
                 raise _StageExecutionError(
                     "MISSING_ARTIFACT", f"артефакт transcript отсутствует для {recording_id.value}"
                 )
-            diarizer = (
-                self._stereo.diarizer
-                if self._stereo and audio.layout is ChannelLayout.STEREO
-                else self._diarizer
-            )
+            diarizer = self._diarizer
+            if (
+                self._stereo
+                and audio.layout is ChannelLayout.STEREO
+                and all(s.channel in (0, 1) for s in stored_transcript.segments)
+            ):
+                diarizer = self._stereo.diarizer
             diarized = await diarizer.diarize(audio, stored_transcript)
             await self._artifacts.save_diarization(diarized)
         elif stage is JobStage.EMOTION:

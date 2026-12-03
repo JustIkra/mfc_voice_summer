@@ -26,11 +26,7 @@ from domain import (
     Transcript,
     TranscriptSegment,
 )
-from domain.stereo_dialogue import (
-    CHANNEL_ROLES,
-    CHANNEL_SPEAKERS,
-    assemble_stereo_utterances,
-)
+from domain.stereo_dialogue import CHANNEL_ROLES, CHANNEL_SPEAKERS
 
 
 def _mono_tracks(audio: AudioBlob) -> Iterator[AudioBlob]:
@@ -80,23 +76,19 @@ class StereoSpeakerDiarizer(SpeakerDiarizer):
     async def diarize(self, audio: AudioBlob, transcript: Transcript) -> DiarizedTranscript:
         if audio.layout is not ChannelLayout.STEREO:
             raise SpeakerDiarizerError.invalid_format("Expected a stereo recording")
-        try:
-            utterances = assemble_stereo_utterances(transcript)
-        except ValueError as error:
-            raise SpeakerDiarizerError.invalid_format(
-                "Transcript segment lacks a valid channel"
-            ) from error
-        role_by_speaker = dict(zip(CHANNEL_SPEAKERS, CHANNEL_ROLES, strict=True))
-        turns = tuple(
-            DiarizedSegment(
-                utterance.span,
-                role_by_speaker[utterance.speaker or CHANNEL_SPEAKERS[0]],
-                utterance.text,
-                utterance.speaker,
+        turns = []
+        for segment in transcript.segments:
+            channel = segment.channel
+            if channel not in (0, 1) or channel is None:
+                raise SpeakerDiarizerError.invalid_format(
+                    "Transcript segment lacks a valid channel"
+                )
+            turns.append(
+                DiarizedSegment(
+                    segment.span, CHANNEL_ROLES[channel], segment.text, CHANNEL_SPEAKERS[channel]
+                )
             )
-            for utterance in utterances
-        )
-        return DiarizedTranscript(transcript.recording_id, turns, roles_from_channels=True)
+        return DiarizedTranscript(transcript.recording_id, tuple(turns), roles_from_channels=True)
 
 
 class StereoEmotionRecognizer(EmotionRecognizer):

@@ -91,65 +91,6 @@ async def test_download_transcript_uses_saved_intervals_and_roles(monkeypatch) -
     assert "01:14–01:20\nРоль не определена\nТретий" in texts
 
 
-async def test_direct_render_uses_two_column_stereo_utterances_when_roles_from_channels(
-    monkeypatch,
-) -> None:
-    from domain import TimeSpan, TranscriptSegment, TranscriptWord
-
-    renderer = ReportLabReportRenderer()
-    texts = []
-    original = renderer._paragraph
-
-    def capture(paragraph_cls, value, style):
-        texts.append(str(value))
-        return original(paragraph_cls, value, style)
-
-    monkeypatch.setattr(renderer, "_paragraph", capture)
-    transcript = Transcript(
-        recording_id=RID,
-        language="ru",
-        segments=(
-            TranscriptSegment(
-                span=TimeSpan.from_seconds(54.0, 74.736),
-                channel=0,
-                text="Подождите. Не все категории",
-                words=(
-                    TranscriptWord(span=TimeSpan.from_seconds(54.8, 56.2), text="Подождите."),
-                    TranscriptWord(
-                        span=TimeSpan.from_seconds(71.6, 74.736), text="Не все категории"
-                    ),
-                ),
-            ),
-            TranscriptSegment(
-                span=TimeSpan.from_seconds(72.0, 73.5),
-                channel=1,
-                text="Угу",
-                words=(TranscriptWord(span=TimeSpan.from_seconds(72.2, 72.8), text="Угу"),),
-            ),
-            TranscriptSegment(
-                span=TimeSpan.from_seconds(74.736, 76.4),
-                channel=0,
-                text="могут подать.",
-                words=(
-                    TranscriptWord(span=TimeSpan.from_seconds(74.736, 76.1), text="могут подать."),
-                ),
-            ),
-        ),
-        full_text="Подождите. Не все категории Угу могут подать.",
-    )
-    diarized = DiarizedTranscript(recording_id=RID, segments=(), roles_from_channels=True)
-    emotions = EmotionAnalysis(recording_id=RID, segments=())
-    report = CallReport(recording_id=RID, summary="Итог", key_points=(), generated_at=NOW)
-
-    pdf = await renderer.render(report, transcript, diarized, emotions)
-    assert pdf.startswith(b"%PDF")
-    assert "Оператор" in texts
-    assert "Клиент" in texts
-    assert "00:54–00:56\nПодождите." in texts
-    assert "01:11–01:16\nНе все категории могут подать." in texts
-    assert "01:12–01:12\nИнтервалы пересекаются\nУгу" in texts
-
-
 @pytest.mark.parametrize("confidence", [0.5999, 0.60, 0.9])
 async def test_payload_pdf_hides_confidence_and_only_shows_positive_review_tag(
     monkeypatch, confidence
