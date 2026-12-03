@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 from collections.abc import Mapping, Sequence
 from io import BytesIO
+from math import isfinite
 from typing import Any, cast
 
 from call_analytics.report_view import find_report_font, report_summary_rows, transcript_rows
@@ -245,14 +246,21 @@ class ReportLabReportRenderer(ReportRenderer):
         story.append(self._paragraph(Paragraph, "Расшифровка", heading))
         segments = transcript.get("segments", ())
         if isinstance(segments, Sequence) and not isinstance(segments, str | bytes):
-            for value in segments:
-                segment = _mapping(value)
-                row = (
-                    f"[{segment.get('start_seconds', 0)}-"
-                    f"{segment.get('end_seconds', 0)}] "
-                    f"{segment.get('speaker', 'unknown')}: {segment.get('text', '')}"
-                )
-                story.append(self._paragraph(Paragraph, row, body))
+            rows: list[list[Any]] = [[self._paragraph(Paragraph, s, body) for s in ("Оператор", "Клиент")]]
+            commands: list[tuple[Any, ...]] = [
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("GRID", (0, 0), (-1, -1), 0.25, colors.lightgrey),
+                ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
+            ]
+            for speaker, text in _transcript_cells(segments):
+                cell = self._paragraph(Paragraph, text, body)
+                if speaker == "unknown":
+                    commands.append(("SPAN", (0, len(rows)), (1, len(rows))))
+                rows.append(["", cell] if speaker == "client" else [cell, ""])
+            if len(rows) > 1:
+                story.append(Table(rows, colWidths=[245, 245], repeatRows=1, splitInRow=1, style=TableStyle(commands)))
+            else:
+                story.append(self._paragraph(Paragraph, "Расшифровка отсутствует.", body))
         document.build(story)
         return buffer.getvalue()
 
@@ -269,6 +277,39 @@ class ReportLabReportRenderer(ReportRenderer):
 
 
 __all__ = ["ReportLabReportRenderer"]
+
+
+def _seconds(value: object) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value) and value >= 0:
+        return float(value)
+    return None
+
+
+def _clock(value: float | None) -> str:
+    if value is None:
+        return "—"
+    minutes, seconds = divmod(int(value), 60)
+    return f"{minutes:02}:{seconds:02}"
+
+
+def _transcript_cells(segments: Sequence[object]) -> list[tuple[str, str]]:
+    ends = {"operator": -1.0, "client": -1.0}
+    cells = []
+    for segment in sorted(map(_mapping, segments), key=lambda s: _seconds(s.get("start_seconds")) or 0):
+        start = _seconds(segment.get("start_seconds"))
+        end = _seconds(segment.get("end_seconds"))
+        speaker = str(segment.get("speaker"))
+        lines = [f"{_clock(start)}–{_clock(end)}"]
+        if speaker not in ends:
+            speaker = "unknown"
+            lines.append("Роль не определена")
+        elif start is not None and end is not None and end > start:
+            if start < ends["client" if speaker == "operator" else "operator"]:
+                lines.append("Интервалы пересекаются")
+            ends[speaker] = max(ends[speaker], end)
+        lines.append(str(segment.get("text") or ""))
+        cells.append((speaker, "\n".join(lines)))
+    return cells
 
 
 def _mapping(value: object) -> Mapping[str, object]:

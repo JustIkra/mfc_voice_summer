@@ -1228,21 +1228,26 @@ dialog::backdrop {
   font-weight: 650;
 }
 
-.transcript {
-  display: grid;
-  gap: 0.6rem;
+.transcript-table {
+  min-width: 0;
+  table-layout: fixed;
 }
 
-.utterance {
-  display: grid;
-  grid-template-columns: 3.5rem minmax(0, 1fr);
-  gap: 0.75rem;
-  border-left: 0.2rem solid var(--teal);
-  padding: 0.75rem;
-  background: #f3f7f8;
+.transcript-table :is(th, td) {
+  padding: clamp(0.35rem, 1.4vw, 0.8rem);
+  overflow-wrap: anywhere;
 }
 
-.utterance p {
+.transcript-table :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--line);
+}
+
+.transcript-table small {
+  display: block;
+  color: var(--teal);
+}
+
+.transcript-table p {
   margin: 0.25rem 0 0;
   line-height: 1.5;
 }
