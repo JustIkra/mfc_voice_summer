@@ -246,7 +246,9 @@ class ReportLabReportRenderer(ReportRenderer):
         story.append(self._paragraph(Paragraph, "Расшифровка", heading))
         segments = transcript.get("segments", ())
         if isinstance(segments, Sequence) and not isinstance(segments, str | bytes):
-            rows: list[list[Any]] = [[self._paragraph(Paragraph, s, body) for s in ("Оператор", "Клиент")]]
+            rows: list[list[Any]] = [
+                [self._paragraph(Paragraph, s, body) for s in ("Оператор", "Клиент")]
+            ]
             commands: list[tuple[Any, ...]] = [
                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
                 ("GRID", (0, 0), (-1, -1), 0.25, colors.lightgrey),
@@ -258,7 +260,15 @@ class ReportLabReportRenderer(ReportRenderer):
                     commands.append(("SPAN", (0, len(rows)), (1, len(rows))))
                 rows.append(["", cell] if speaker == "client" else [cell, ""])
             if len(rows) > 1:
-                story.append(Table(rows, colWidths=[245, 245], repeatRows=1, splitInRow=1, style=TableStyle(commands)))
+                story.append(
+                    Table(
+                        rows,
+                        colWidths=[245, 245],
+                        repeatRows=1,
+                        splitInRow=1,
+                        style=TableStyle(commands),
+                    )
+                )
             else:
                 story.append(self._paragraph(Paragraph, "Расшифровка отсутствует.", body))
         document.build(story)
@@ -280,7 +290,12 @@ __all__ = ["ReportLabReportRenderer"]
 
 
 def _seconds(value: object) -> float | None:
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value) and value >= 0:
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and isfinite(value)
+        and value >= 0
+    ):
         return float(value)
     return None
 
@@ -295,7 +310,9 @@ def _clock(value: float | None) -> str:
 def _transcript_cells(segments: Sequence[object]) -> list[tuple[str, str]]:
     ends = {"operator": -1.0, "client": -1.0}
     cells = []
-    for segment in sorted(map(_mapping, segments), key=lambda s: _seconds(s.get("start_seconds")) or 0):
+    for segment in sorted(
+        map(_mapping, segments), key=lambda s: _seconds(s.get("start_seconds")) or 0
+    ):
         start = _seconds(segment.get("start_seconds"))
         end = _seconds(segment.get("end_seconds"))
         speaker = str(segment.get("speaker"))
