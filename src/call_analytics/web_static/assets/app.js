@@ -33,13 +33,11 @@ const REPORTS = ["отчёт", "отчёта", "отчётов"];
 const CONVERSATIONS = ["разговор", "разговора", "разговоров"];
 const PEOPLE = ["человек", "человека", "человек"];
 
-const emotionLabels = {
-  neutral: "Нейтральная речь",
-  positive: "Позитив",
-  other: "Другая категория",
-  angry: "Гнев",
-  sad: "Грусть",
-};
+const evidenceRoles = new Map([
+  ["operator", labels.operator],
+  ["client", labels.client],
+  ["unknown", "Говорящий"],
+]);
 
 const legacyEmotionLabels = {
   neutral: "Спокойствие",
@@ -128,6 +126,7 @@ nodes.dialog.addEventListener("close", () => {
 });
 document.querySelector("#reportCurrent").addEventListener("click", () => selectReportVersion("current"));
 document.querySelector("#reportLegacy").addEventListener("click", () => selectReportVersion("legacy"));
+nodes.reportContent.addEventListener("click", navigateToEvidence);
 nodes.dialog.addEventListener("click", (event) => {
   if (event.target === nodes.dialog) closeReport();
 });
@@ -652,50 +651,55 @@ function renderReport(report, { preserveAudio = false, legacy = false } = {}) {
   const legacyTone = legacySatisfactionValue(analysis);
   const resolution = resolutionValue(analysis.question_resolved?.value);
   const review = reviewStatus(analysis.question_resolved?.confidence, emotional.confidence);
-  const transcript = report.transcript?.segments || [];
+  const transcript = Array.isArray(report.transcript?.segments) ? report.transcript.segments : [];
+  const evidenceSegments = !legacy && compatible ? transcript : [];
+  const toneEvidence = reportEvidenceItems(emotional.evidence, evidenceSegments, { callerOnly: true });
+  const factEvidence = reportEvidenceItems(analysis.question_resolved?.evidence, evidenceSegments, { callerOnly: false });
+  const linkedTurns = new Set([...toneEvidence, ...factEvidence].map((item) => item.segmentIndex).filter(Number.isInteger));
   document.querySelector("#reportTitle").textContent = `Звонок ${call.id || ""}`;
-  const html = `
-    ${compatible ? renderReview(review) : ""}
-    <section class="report-meta">
+  const current = compatible && !legacy;
+  const metadata = `<section class="report-meta">
       ${meta("Оператор", `${operator.name || "—"} · ID ${operator.id || "—"} · ${operator.extension || "—"}`)}
       ${meta("Заявитель / владелец записи", callerName(caller.name))}
       ${meta("Дата", formatDateTime(call.started_at))}
       ${meta("Длительность", formatDuration(call.duration_seconds))}
-      ${meta("Файл", (call.recording_filenames || []).join(", ") || "—")}
-      ${meta("Очередь", `${call.queue?.name || "—"} · ${call.queue?.extension || "—"}`)}
-    </section>
-    ${compatible ? `<section class="outcome-grid" aria-label="Результат и эмоциональная оценка">
-      ${outcome("Эмоциональный окрас диалога", labels[tone], tone, emotional.evidence, emotional.overall)}
-      ${outcome("Вопрос решён", labels[resolution], `resolution ${resolution}`, analysis.question_resolved?.evidence)}
-    </section>` : renderHistoricalAssessments(legacyTone, resolution)}
+      ${current ? "" : meta("Файл", (call.recording_filenames || []).join(", ") || "—")}
+      ${current ? "" : meta("Очередь", `${call.queue?.name || "—"} · ${call.queue?.extension || "—"}`)}
+    </section>`;
+  const assessments = compatible ? `<section class="outcome-grid" aria-label="Результат и эмоциональная оценка">
+    ${outcome("Эмоциональный окрас диалога", labels[tone], tone, toneEvidence, emotional.overall)}
+    ${outcome("Вопрос решён", labels[resolution], `resolution ${resolution}`, factEvidence)}
+  </section>` : renderHistoricalAssessments(legacyTone, resolution);
+  const reviewTag = compatible ? renderReview(review) : "";
+  const intro = current ? reviewTag + assessments : "";
+  const html = `
+    ${current ? "" : reviewTag + metadata + assessments}
     <section class="report-section"><h3>Итог разговора</h3><p>${escapeHtml(analysis.summary || "Нет данных")}</p></section>
     ${compatible ? renderKeyPoints(analysis.key_points) : ""}
-    ${compatible ? `<section class="report-section emotion-section">
-      <h3>Акустические метки голоса</h3>
-      <p class="report-note">Акустические характеристики звучания голоса по ролям участников разговора.</p>
-      <div class="emotion-grid">
-        ${renderEmotionRole("Клиент", emotional.client_emotions)}
-        ${renderEmotionRole("Оператор", emotional.operator_emotions)}
-      </div>
-    </section>` : `<section class="report-section emotion-section">
+    ${current ? metadata : ""}
+    ${!compatible ? `<section class="report-section emotion-section">
       <h3>Эмоциональный окрас</h3>
       <p class="emotion-overall">${escapeHtml(emotional.overall || "Эмоциональный окрас не определён")}</p>
       <div class="emotion-grid">
-        ${renderEmotionRole("Клиент", emotional.client_emotions, true)}
-        ${renderEmotionRole("Оператор", emotional.operator_emotions, true)}
+        ${renderLegacyEmotionRole("Клиент", emotional.client_emotions)}
+        ${renderLegacyEmotionRole("Оператор", emotional.operator_emotions)}
       </div>
-    </section>`}
-    <section class="report-section"><h3>Расшифровка</h3>${renderTranscript(transcript)}</section>`;
+    </section>` : ""}
+    <section class="report-section"><h3>Расшифровка</h3>${renderTranscript(transcript, linkedTurns)}</section>`;
   const player = nodes.reportContent.querySelector(".recording-player");
   const audio = player?.querySelector("audio");
   const body = nodes.reportContent.querySelector("[data-report-body]");
   const sameAudio = !report.audio || (audio ? report.audio.available && audio.getAttribute("src") === report.audio.url : !report.audio.available);
-  if (preserveAudio && player && body && sameAudio) body.innerHTML = html;
-  else {
+  if (preserveAudio && player && body && sameAudio) {
+    const introNode = nodes.reportContent.querySelector("[data-report-intro]");
+    if (introNode) introNode.innerHTML = intro;
+    body.innerHTML = html;
+  } else {
     audio?.pause();
-    nodes.reportContent.innerHTML = `${renderAudioPlayer(report.audio ?? reportView.audio ?? {})}<div data-report-body>${html}</div>`;
+    nodes.reportContent.innerHTML = `<div data-report-intro>${intro}</div>${renderAudioPlayer(report.audio ?? reportView.audio ?? {})}<div data-report-body>${html}</div>`;
     initializeAudioPlayer();
   }
+  nodes.reportContent.scrollTop = 0;
   if (report.audio) reportView.audio = report.audio;
 }
 
@@ -784,47 +788,111 @@ function initializeAudioPlayer() {
   renderState();
 }
 
-function renderTranscript(segments) {
-  if (!segments.length) return '<div class="empty">Расшифровка отсутствует.</div>';
-  const ends = { operator: -Infinity, client: -Infinity };
-  const time = (value) => Number.isFinite(value) && value >= 0 ? formatDuration(Math.floor(value)) : "—";
-  const rows = [...segments].sort((a, b) => a.start_seconds - b.start_seconds).map((segment) => {
+function utteranceTime(value) {
+  return Number.isFinite(value) && value >= 0 ? formatDuration(Math.floor(value)) : "—";
+}
+
+function reportEvidenceItems(evidence, segments, { callerOnly }) {
+  if (!Array.isArray(evidence) || !evidence.length) return [];
+  const sources = new Map();
+  for (const [segmentIndex, segment] of segments.entries()) {
+    if (!segment) continue;
     const { speaker, start_seconds: start, end_seconds: end } = segment;
-    const known = speaker === "operator" || speaker === "client";
-    let note = known ? "" : "Роль не определена";
-    if (known && Number.isFinite(start) && Number.isFinite(end) && end > start) {
-      if (start < ends[speaker === "client" ? "operator" : "client"]) note = "Интервалы пересекаются";
-      ends[speaker] = Math.max(ends[speaker], end);
-    }
-    const content = `<span class="utterance-time">${time(start)}–${time(end)}</span>${note ? `<small>${note}</small>` : ""}<p>${escapeHtml(segment.text || "")}</p>`;
-    if (!known) return `<tr><td colspan="2">${content}</td></tr>`;
-    return speaker === "operator" ? `<tr><td>${content}</td><td></td></tr>` : `<tr><td></td><td>${content}</td></tr>`;
+    const role = evidenceRoles.get(speaker);
+    if (!role || (callerOnly && speaker !== "client")) continue;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start) continue;
+    const left = utteranceTime(start);
+    const right = utteranceTime(end);
+    const key = `[${left}-${right}] ${role}`;
+    sources.set(key, sources.has(key) ? null : { segmentIndex, role, interval: `${left}–${right}`, quote: segment.text });
+  }
+  return evidence.map((item) => {
+    const text = String(item);
+    const delimiter = text.indexOf(": ");
+    if (delimiter < 0) return { fact: text };
+    const source = sources.get(text.slice(0, delimiter));
+    const fact = text.slice(delimiter + 2);
+    return source && fact.trim() && typeof source.quote === "string" && source.quote.trim()
+      ? { ...source, fact }
+      : { fact: text };
   });
+}
+
+function navigateToEvidence(event) {
+  if (!nodes.dialog.open || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  const link = event.target.closest("a.evidence-link");
+  const row = link?.hash && nodes.reportContent.querySelector(link.hash);
+  if (!row) return;
+  event.preventDefault();
+  nodes.reportContent.querySelector(".is-evidence-target")?.classList.remove("is-evidence-target");
+  row.classList.add("is-evidence-target");
+  row.focus({ preventScroll: true });
+  row.scrollIntoView({ block: "center" });
+  const audio = nodes.reportContent.querySelector("audio");
+  if (audio) {
+    audio.pause();
+    audio.currentTime = Number(row.dataset.startSeconds);
+  }
+}
+
+function renderTranscript(segments, linkedTurns = new Set()) {
+  const ends = { operator: -Infinity, client: -Infinity };
+  const rows = segments.map((segment, index) => ({ segment, index }))
+    .filter(({ segment }) => segment && typeof segment === "object")
+    .sort((a, b) => a.segment.start_seconds - b.segment.start_seconds)
+    .map(({ segment, index }) => {
+      const { speaker, start_seconds: start, end_seconds: end } = segment;
+      const known = speaker === "operator" || speaker === "client";
+      let note = known ? "" : "Роль не определена";
+      if (known && Number.isFinite(start) && Number.isFinite(end) && end > start) {
+        if (start < ends[speaker === "client" ? "operator" : "client"]) note = "Интервалы пересекаются";
+        ends[speaker] = Math.max(ends[speaker], end);
+      }
+      const content = `<span class="utterance-time">${utteranceTime(start)}–${utteranceTime(end)}</span>${note ? `<small>${note}</small>` : ""}<p>${escapeHtml(segment.text || "")}</p>`;
+      const anchor = linkedTurns.has(index) ? ` id="report-turn-${index}" tabindex="-1" data-start-seconds="${start}"` : "";
+      if (!known) return `<tr${anchor}><td colspan="2">${content}</td></tr>`;
+      return speaker === "operator"
+        ? `<tr${anchor}><td>${content}</td><td></td></tr>`
+        : `<tr${anchor}><td></td><td>${content}</td></tr>`;
+    });
+  if (!rows.length) return '<div class="empty">Расшифровка отсутствует.</div>';
   return `<table class="transcript-table" aria-label="Расшифровка"><thead><tr><th scope="col">Оператор</th><th scope="col">Клиент</th></tr></thead><tbody>${rows.join("")}</tbody></table>`;
 }
 
-function renderEmotionRole(title, emotions = [], legacy = false) {
-  const values = [...new Set((Array.isArray(emotions) ? emotions : []).map((value) => emotionLabel(value, legacy)))];
-  const emptyLabel = legacy ? "Не определён" : "Нет акустических данных";
+function renderLegacyEmotionRole(title, emotions = []) {
+  const values = (Array.isArray(emotions) ? emotions : []).map((value) =>
+    legacyEmotionLabels[String(value || "").trim().toLowerCase()] || String(value || "Не определён")
+  );
   const tags = values.length
-    ? values.map((value) => `<span class="emotion-tag">${escapeHtml(value)}</span>`).join("")
-    : `<span class="emotion-tag muted">${emptyLabel}</span>`;
+    ? [...new Set(values)].map((value) => `<span class="emotion-tag">${escapeHtml(value)}</span>`).join("")
+    : '<span class="emotion-tag muted">Не определён</span>';
   return `<article class="emotion-role"><strong>${title}</strong><div class="emotion-tags">${tags}</div></article>`;
-}
-
-function emotionLabel(value, legacy = false) {
-  const normalized = String(value || "").trim().toLowerCase();
-  const dictionary = legacy ? legacyEmotionLabels : emotionLabels;
-  return dictionary[normalized] || String(value || "Не определён");
 }
 
 function meta(label, value) {
   return `<div><span>${label}</span><strong>${escapeHtml(String(value))}</strong></div>`;
 }
 
-function outcome(label, value, className, evidence = [], description = "") {
-  const items = Array.isArray(evidence) ? evidence : [];
-  return `<article class="outcome-card"><span>${label}</span><strong class="pill ${className}">${escapeHtml(value)}</strong>${description ? `<p class="emotion-overall">${escapeHtml(description)}</p>` : ""}<div class="assessment-evidence"><strong>Основания</strong>${items.length ? `<ul>${items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>` : '<p>Основания не указаны.</p>'}</div></article>`;
+function renderEvidenceItem({ segmentIndex, role, interval, fact, quote }) {
+  if (segmentIndex === undefined) return `<li>${escapeHtml(fact)}</li>`;
+  return `<li>
+    <div class="evidence-location">
+      <a class="evidence-link" href="#report-turn-${segmentIndex}" aria-label="Перейти к реплике: ${interval}, ${role}">${interval}</a>
+      <span>${role}</span>
+    </div>
+    <blockquote class="evidence-quote">«${escapeHtml(quote)}»</blockquote>
+    <p><strong>Почему так:</strong> ${escapeHtml(fact)}</p>
+  </li>`;
+}
+
+function outcome(label, value, className, evidence, description = "") {
+  const basis = evidence.length
+    ? `<ul>${evidence.map(renderEvidenceItem).join("")}</ul>`
+    : '<p>Основания не указаны.</p>';
+  return `<article class="outcome-card"><span>${label}</span><strong class="pill ${className}">${escapeHtml(value)}</strong>
+    <div class="assessment-evidence"><strong>Основания</strong>${basis}</div>
+    ${description ? `<p class="tone-summary">${escapeHtml(description)}</p>` : ""}
+  </article>`;
 }
 
 function validConfidence(value) {

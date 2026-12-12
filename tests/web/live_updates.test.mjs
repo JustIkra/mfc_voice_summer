@@ -285,8 +285,8 @@ test("report keeps the two evidence sets with their own assessments and no score
   app.evaluate('initializeAudioPlayer = () => {}; renderReport({schema_version:2,caller:{name:"Владелец записи",name_confidence:.95},analysis:{emotional_assessment:{value:"neutral",confidence:.9,overall:"Рабочий диалог",client_emotions:[],operator_emotions:["angry"],evidence:["[00:10] ЭМОЦИЯ <script>"]},question_resolved:{value:"no",confidence:.6,evidence:["[00:20] РЕЗУЛЬТАТ"]},summary:"Краткий итог"}});');
   const html = app.element("#reportContent").innerHTML;
   assert.match(html, /Заявитель \/ владелец записи/);
-  assert.match(html, /Нет акустических данных/);
-  assert.match(html, /Гнев/);
+  assert.doesNotMatch(html, /Акустические метки голоса|Нет акустических данных|Гнев/);
+  assert.ok(html.indexOf("РЕЗУЛЬТАТ") < html.indexOf("Владелец записи"));
   assert.match(html, /ЭМОЦИЯ &lt;script&gt;/);
   assert.match(html, /РЕЗУЛЬТАТ/);
   assert.doesNotMatch(html, /Уверенность|Общая уверенность|Проверка недоступна|Без флага|\d+%/);

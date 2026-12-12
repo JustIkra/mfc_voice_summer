@@ -50,6 +50,7 @@ async def test_payload_pdf_focuses_on_emotional_assessment() -> None:
             "risks": ["Риск"],
             "recommendations": ["Рекомендация"],
             "emotional_assessment": {
+                "value": "neutral",
                 "overall": "Разговор прошёл спокойно.",
                 "client_emotions": ["positive"],
                 "operator_emotions": ["neutral"],
@@ -58,13 +59,13 @@ async def test_payload_pdf_focuses_on_emotional_assessment() -> None:
     )
 
     assert [name for name, _ in sections] == [
+        "Эмоциональный окрас — нейтральный",
+        "Вопрос решён — не определено",
         "Краткое содержание",
-        "Эмоциональный окрас",
-        "Основания решения вопроса",
-        "Основания эмоционального окраса",
     ]
-    assert "Клиент: позитив" in str(sections[1][1])
-    assert "Оператор: нейтральная речь" in str(sections[1][1])
+    assert sections[0][1] == "Разговор прошёл спокойно."
+    assert "Клиент: позитив" not in str(sections)
+    assert "Оператор: нейтральная речь" not in str(sections)
     assert _emotional_tone("negative") == "негативный"
     assert _emotional_tone("unknown") == "не определено"
     assert _resolution("yes") == "да"
@@ -89,6 +90,77 @@ async def test_download_transcript_uses_saved_intervals_and_roles(monkeypatch) -
     assert "00:54–01:14\nПервый" in texts
     assert "01:00–01:01\nИнтервалы пересекаются\nВторой" in texts
     assert "01:14–01:20\nРоль не определена\nТретий" in texts
+
+
+async def test_payload_pdf_quotes_only_unique_evidence_sources(monkeypatch) -> None:
+    renderer = ReportLabReportRenderer()
+    texts: list[str] = []
+    original = renderer._paragraph
+
+    def capture(paragraph_cls, value, style):
+        texts.append(str(value))
+        return original(paragraph_cls, value, style)
+
+    monkeypatch.setattr(renderer, "_paragraph", capture)
+    segments = [
+        dict(
+            start_seconds=42.2,
+            end_seconds=49.5,
+            speaker="operator",
+            text="Заявка не оформлена <А>",
+        ),
+        dict(start_seconds=42.4, end_seconds=49.9, speaker="client", text="Уточняю срок"),
+        dict(start_seconds=53.1, end_seconds=53.8, speaker="client", text="Первая реплика"),
+        dict(start_seconds=53.2, end_seconds=53.9, speaker="client", text="Вторая реплика"),
+        dict(start_seconds=58.9, end_seconds=58.2, speaker="client", text="Неверный интервал"),
+    ]
+    factual_fallbacks = [
+        "[00:53-00:53] Клиент: Есть две реплики в эту секунду.",
+        "[00:42-00:48] Оператор: Другая граница интервала.",
+        "[00:58-00:58] Клиент: Границы перепутаны.",
+        "Историческое основание без привязки.",
+    ]
+    operator_tone = "[00:42-00:49] Оператор: Реплика не принадлежит клиенту."
+    payload = {
+        "schema_version": 2,
+        "call": {
+            "recording_filenames": ["source-file.wav"],
+            "queue": {"name": "TestQueue", "extension": "0000"},
+        },
+        "analysis": {
+            "question_resolved": {
+                "value": "no",
+                "evidence": [
+                    "[00:42-00:49] Оператор: Действие не выполнено: заявка не оформлена.",
+                    *factual_fallbacks,
+                ],
+            },
+            "emotional_assessment": {
+                "value": "neutral",
+                "evidence": ["[00:42-00:49] Клиент: Уточняет срок.", operator_tone],
+            },
+        },
+        "transcript": {"segments": segments},
+    }
+
+    assert (await renderer.render_payload(payload)).startswith(b"%PDF")
+    tone_index = texts.index("Эмоциональный окрас — нейтральный")
+    resolution_index = texts.index("Вопрос решён — нет")
+    assert tone_index < resolution_index < texts.index("Дата")
+    assert not {"Файл", "Очередь", "source-file.wav", "TestQueue"} & set(texts)
+    resolution_basis = texts[resolution_index + 1]
+    tone_basis = texts[tone_index + 1]
+    assert "00:42–00:49" in resolution_basis and "Оператор" in resolution_basis
+    assert (
+        "«Заявка не оформлена <А>»\nПочему так: Действие не выполнено: заявка не оформлена."
+        in resolution_basis
+    )
+    assert resolution_basis.count("Почему так:") == 1
+    assert all(fallback in resolution_basis for fallback in factual_fallbacks)
+    assert "00:42–00:49" in tone_basis and "Клиент" in tone_basis
+    assert "«Уточняю срок»\nПочему так: Уточняет срок." in tone_basis
+    assert tone_basis.count("Почему так:") == 1
+    assert operator_tone in tone_basis
 
 
 @pytest.mark.parametrize("confidence", [0.5999, 0.60, 0.9])

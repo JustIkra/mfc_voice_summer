@@ -1,31 +1,21 @@
 from __future__ import annotations
 
-import copy
 import json
 import unittest
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
-from call_analytics.infra.adapters.model_api.inkling import (
-    REPORT_JSON_SCHEMA,
-    InklingReportGenerator,
-)
 from call_analytics.infra.adapters.model_api.stereo_report import StereoInklingReportGenerator
-from call_analytics.service import DialogueAssembler
+from call_analytics.infra.http import PostJson
 from call_analytics.service.ports import ReportGeneratorError
 from domain import (
-    DialogueQuality,
-    DialogueUtterance,
-    DiarizedSegment,
     DiarizedTranscript,
     EmotionAnalysis,
-    EmotionEpisode,
     EmotionLabel,
     RecordingId,
     Satisfaction,
     SegmentEmotion,
     SpeakerRole,
-    SynchronizedDialogue,
     TimeSpan,
     Transcript,
     TranscriptSegment,
@@ -33,367 +23,409 @@ from domain import (
 )
 from domain.stereo_dialogue import StereoDialogueAssembler
 
-NOW = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
-RID = RecordingId("stereo-call-1")
-
-
-def _span(start: float, end: float) -> TimeSpan:
-    return TimeSpan(timedelta(seconds=start), timedelta(seconds=end))
-
-
-def _sample_dialogue() -> SynchronizedDialogue:
-    op_ep = EmotionEpisode(
-        _span(0.0, 9.5),
-        "SPEAKER_00",
-        EmotionLabel.NEUTRAL,
-        0.95,
-        9.5,
-        {"neutral": 0.95, "positive": 0.05},
-    )
-    cl_ep = EmotionEpisode(
-        _span(10.0, 14.5),
-        "SPEAKER_01",
-        EmotionLabel.HAPPY,
-        0.88,
-        4.5,
-        {"positive": 0.88, "neutral": 0.12},
-    )
-    utterances = (
-        DialogueUtterance(
-            span=_span(0.0, 9.5),
-            speaker="SPEAKER_00",
-            text="МФЦ, здравствуйте. Чем помочь?",
-            speaker_overlap_seconds=9.5,
-            speaker_coverage=1.0,
-            word_count=4,
-            mean_word_confidence=0.98,
-            emotion_episodes=(op_ep,),
-        ),
-        DialogueUtterance(
-            span=_span(10.0, 14.5),
-            speaker="SPEAKER_01",
-            text="Подскажите, пожалуйста, какие документы нужны?",
-            speaker_overlap_seconds=4.5,
-            speaker_coverage=1.0,
-            word_count=5,
-            mean_word_confidence=0.91,
-            emotion_episodes=(cl_ep,),
-        ),
-    )
-    return SynchronizedDialogue(RID, utterances, DialogueQuality(2, 0, 0, 0))
+NOW = datetime(2026, 12, 9, 9, 0, tzinfo=UTC)
+RID = RecordingId("recording-id-not-for-model")
 
 
 def _sample_inputs() -> tuple[Transcript, DiarizedTranscript, EmotionAnalysis]:
-    transcript = Transcript(
-        recording_id=RID,
-        language="ru",
-        segments=(
-            TranscriptSegment(
-                span=_span(0.0, 9.5),
-                text="МФЦ, здравствуйте.",
-                words=(TranscriptWord(_span(0.0, 1.0), "МФЦ", 0.99),),
-                channel=0,
-            ),
-            TranscriptSegment(
-                span=_span(10.0, 14.5),
-                text="Спасибо, всего доброго.",
-                words=(TranscriptWord(_span(10.0, 11.0), "Спасибо", 0.97),),
-                channel=1,
-            ),
+    span = TimeSpan.from_seconds
+    parts = (
+        TranscriptSegment(span(0.375, 2.875), "Слева: назовите услугу.", channel=0),
+        TranscriptSegment(
+            span(1.125, 3.625),
+            "Справа:  нужны документы?",
+            channel=1,
+            words=(TranscriptWord(span(1.5, 2.0), "документы", 0.91),),
         ),
-        full_text="МФЦ, здравствуйте. Спасибо, всего доброго.",
+        TranscriptSegment(span(4.0, 9.5), "Слева: нужен паспорт.", channel=0),
+        TranscriptSegment(span(123.456, 124.789), "Справа: понятно, спасибо.", channel=1),
     )
-    diarized = DiarizedTranscript(
-        recording_id=RID,
-        segments=(
-            DiarizedSegment(
-                _span(0.0, 9.5), SpeakerRole.OPERATOR, "МФЦ, здравствуйте.", "SPEAKER_00"
-            ),
-            DiarizedSegment(
-                _span(10.0, 14.5), SpeakerRole.CLIENT, "Спасибо, всего доброго.", "SPEAKER_01"
-            ),
-        ),
-        roles_from_channels=True,
-    )
+    transcript = Transcript(RID, "ru", parts, " ".join(part.text for part in parts))
+    diarized = DiarizedTranscript(RID, (), roles_from_channels=True)
     emotions = EmotionAnalysis(
-        recording_id=RID,
-        segments=(
+        RID,
+        (
             SegmentEmotion(
-                _span(0.0, 9.5), SpeakerRole.OPERATOR, EmotionLabel.ANGRY, 0.7, "SPEAKER_00"
+                span(0.375, 2.875), SpeakerRole.OPERATOR, EmotionLabel.ANGRY, 0.9, "SPEAKER_00"
             ),
             SegmentEmotion(
-                _span(10.0, 14.5), SpeakerRole.CLIENT, EmotionLabel.HAPPY, 0.85, "SPEAKER_01"
+                span(1.125, 3.625), SpeakerRole.CLIENT, EmotionLabel.HAPPY, 0.8, "SPEAKER_01"
             ),
             SegmentEmotion(
-                _span(11.0, 14.0), SpeakerRole.CLIENT, EmotionLabel.FEARFUL, 0.6, "SPEAKER_01"
+                span(1.5, 2.5), SpeakerRole.CLIENT, EmotionLabel.FEARFUL, 0.7, "SPEAKER_01"
             ),
         ),
     )
     return transcript, diarized, emotions
 
 
-class StereoReportPromptTests(unittest.TestCase):
-    def test_mono_and_stereo_schemas_remain_independent(self) -> None:
-        schema_before = copy.deepcopy(REPORT_JSON_SCHEMA)
-        stereo = StereoInklingReportGenerator(
-            "http://inkling.local/v1", "inkling", lambda: NOW, StereoDialogueAssembler()
-        )
-        stereo.build_request(_sample_dialogue(), "stereo-call-1")
-        self.assertEqual(REPORT_JSON_SCHEMA, schema_before)
-
-        mono = InklingReportGenerator(
-            "http://inkling.local/v1", "inkling", lambda: NOW, DialogueAssembler()
-        )
-        mono_req = mono.build_request(_sample_dialogue(), "mono-call-1")
-        mono_schema = mono_req["response_format"]["json_schema"]["schema"]
-        self.assertEqual(set(mono_schema["required"]), set(REPORT_JSON_SCHEMA["required"]))
-        self.assertIn("client_speaker", mono_schema["properties"])
-        self.assertIn("operator_speaker", mono_schema["properties"])
-        self.assertIn("SPEAKER_00", mono_req["messages"][1]["content"])
-        self.assertIn("ser_summary", mono_req["messages"][1]["content"])
-        self.assertIn("Аудит качества разметки", mono_req["messages"][1]["content"])
-        self.assertIn("поблагодарил", mono_req["messages"][0]["content"])
-
-    def test_stereo_schema_omits_role_and_emotion_lists_and_constrains_evidence(self) -> None:
-        stereo = StereoInklingReportGenerator(
-            "http://inkling.local/v1", "inkling", lambda: NOW, StereoDialogueAssembler()
-        )
-        req = stereo.build_request(_sample_dialogue(), "stereo-call-1")
-        schema = req["response_format"]["json_schema"]["schema"]
-        for field in ("file", "operator_speaker", "client_speaker"):
-            self.assertNotIn(field, schema["properties"])
-            self.assertNotIn(field, schema["required"])
-        self.assertEqual(
-            set(schema["required"]),
-            {"caller_name", "question_resolved", "emotional_assessment", "summary"},
-        )
-        emo = schema["properties"]["emotional_assessment"]
-        for field in ("client_emotions", "operator_emotions"):
-            self.assertNotIn(field, emo["properties"])
-            self.assertNotIn(field, emo["required"])
-
-        for block in (schema["properties"]["question_resolved"], emo):
-            items = block["properties"]["evidence"]["items"]
-            self.assertFalse(items["additionalProperties"])
-            self.assertEqual(set(items["required"]), {"source_id", "fact"})
-            self.assertEqual(
-                items["properties"]["source_id"],
-                {"type": "string", "enum": ["Р01", "Р02"]},
-            )
-            self.assertEqual(items["properties"]["fact"], {"type": "string"})
-
-        empty_dialogue = SynchronizedDialogue(RID, (), DialogueQuality(0, 0, 0, 0))
-        empty_req = stereo.build_request(empty_dialogue, "empty-call")
-        empty_schema = empty_req["response_format"]["json_schema"]["schema"]
-        for block in (
-            empty_schema["properties"]["question_resolved"],
-            empty_schema["properties"]["emotional_assessment"],
-        ):
-            ev_schema = block["properties"]["evidence"]
-            self.assertEqual(ev_schema.get("maxItems"), 0)
-            self.assertNotIn("enum", json.dumps(ev_schema, ensure_ascii=False))
-
-    def test_stereo_prompt_uses_clean_russian_dialogue_and_consultation_rules(self) -> None:
-        stereo = StereoInklingReportGenerator(
-            "http://inkling.local/v1", "inkling", lambda: NOW, StereoDialogueAssembler()
-        )
-        req = stereo.build_request(_sample_dialogue(), "stereo-call-1")
-        system = req["messages"][0]["content"]
-        user = req["messages"][1]["content"]
-
-        forbidden_shared = (
-            "SPEAKER_00",
-            "SPEAKER_01",
-            "UNKNOWN",
-            "speaker_coverage",
-            "asr_p",
-            "original_asr_segments",
-            "ser_summary",
-            "Аудит качества разметки",
-            "softmax",
-            "distribution",
-            "overlap_seconds",
-            "timecode=",
-            "[0.0-",
-            "score",
-        )
-        for token in forbidden_shared:
-            self.assertNotIn(token, system, f"leaked in system: {token}")
-            self.assertNotIn(token, user, f"leaked in user: {token}")
-        self.assertNotRegex(system, r"\bSER\b")
-        self.assertNotRegex(user, r"\bSER\b")
-
-        for english_token in (
-            "neutral",
-            "positive",
-            "negative",
-            "angry",
-            "sad",
-            "other",
-            "yes",
-            "partial",
-            "unknown",
-        ):
-            self.assertNotRegex(user, rf"\b{english_token}\b", f"leaked in user: {english_token}")
-        self.assertNotRegex(user, r"\bno\b")
-
-        self.assertIn("Р01 [00:00-00:09] Оператор", user)
-        self.assertIn("Р02 [00:10-00:14] Клиент", user)
-        self.assertIn("спокойный тон", user)
-        self.assertIn("доброжелательный тон", user)
-        self.assertIn("100%", user)
-        self.assertIn("caller_name", system)
-        self.assertIn("Справка", system)
-        self.assertIn("Действие", system)
-        self.assertIn("заработало ли отделение", system)
-        self.assertIn("звонящего", system)
-        self.assertIn("ребёнка", system)
-        self.assertIn("поблагодарил", system)
+def _summary() -> dict[str, Any]:
+    return {
+        "caller_name": {"value": "unknown", "confidence": 0.0},
+        "summary": "Оператор назвал нужный документ, запись не оформил.",
+    }
 
 
-class StereoReportGenerationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_resolves_source_ids_populates_deterministic_fields_and_sanitizes(self) -> None:
-        async def fake_post_json(url: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
-            content = {
-                "caller_name": {"value": "unknown", "confidence": 0.0},
-                "question_resolved": {
-                    "value": "yes",
-                    "confidence": 0.9,
-                    "evidence": [
-                        {"source_id": "Р01", "fact": "Оператор: поприветствовал звонящего."},
-                        {"source_id": "P02", "fact": "[00:10-00:14] Клиент поблагодарил."},
-                    ],
+def _resolution(evidence_id: str = "Р03") -> dict[str, Any]:
+    return {
+        "question_resolved": {
+            "value": "partial",
+            "confidence": 0.9,
+            "evidence": [{"source_id": evidence_id, "fact": "Оператор: назвал документ."}],
+        },
+    }
+
+
+def _tone(evidence_id: str | None = "Р04") -> dict[str, Any]:
+    return {
+        "emotional_assessment": {
+            "value": "neutral" if evidence_id else "unknown",
+            "confidence": 0.8 if evidence_id else 0.0,
+            "overall": "Клиент уточнил условия." if evidence_id else "Нет реплик клиента.",
+            "evidence": (
+                [{"source_id": evidence_id, "fact": "[02:03-02:04] Клиент: завершил разговор."}]
+                if evidence_id
+                else []
+            ),
+        }
+    }
+
+
+def _response(content: dict[str, Any] | str, finish_reason: str = "stop") -> dict[str, Any]:
+    return {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": content if isinstance(content, str) else json.dumps(content),
+                    "reasoning_content": 'Не итоговый ответ: {"summary": "Не использовать"}',
                 },
-                "emotional_assessment": {
-                    "value": "neutral",
-                    "confidence": 0.85,
-                    "overall": "Спокойный разговор. SPEAKER_01 вежлив, без конфликтных реплик.",
-                    "evidence": [
-                        {"source_id": "Р01", "fact": "Деловой тон SPEAKER_00 и спокойный голос."},
-                        {"source_id": "[Р02]", "fact": "Тёплое прощание, UNKNOWN не помешал."},
-                    ],
-                },
-                "summary": "SPEAKER_01 получил консультацию; нейтральная реакция.",
+                "finish_reason": finish_reason,
             }
-            return {"choices": [{"message": {"content": json.dumps(content, ensure_ascii=False)}}]}
+        ]
+    }
 
-        stereo = StereoInklingReportGenerator(
-            "http://inkling.local/v1",
-            "inkling",
-            lambda: NOW,
-            StereoDialogueAssembler(),
-            post_json=fake_post_json,
+
+def _request_body(req: dict[str, Any]) -> dict[str, Any]:
+    return json.loads(req["messages"][1]["content"])
+
+
+def _generator(post_json: PostJson, max_tokens: int = 16384) -> StereoInklingReportGenerator:
+    return StereoInklingReportGenerator(
+        "http://inkling.local/v1",
+        "inkling",
+        lambda: NOW,
+        StereoDialogueAssembler(),
+        post_json=post_json,
+        max_tokens=max_tokens,
+    )
+
+
+class StereoReportRuntimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_split_requests_preserve_exact_role_projections(self) -> None:
+        requests: list[dict[str, Any]] = []
+
+        async def post(url: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
+            self.assertEqual((url, timeout), ("http://inkling.local/v1/chat/completions", 600))
+            requests.append(payload)
+            name = payload["response_format"]["json_schema"]["name"]
+            return _response(
+                {
+                    "call_summary": _summary(),
+                    "question_resolution": _resolution(),
+                    "dialogue_background": _tone(),
+                }[name]
+            )
+
+        report = await _generator(post).generate(*_sample_inputs())
+        self.assertEqual(len(requests), 3)
+        summary, resolution, tone = requests
+        expected = [
+            {
+                "source_id": "Р01",
+                "role": "operator",
+                "start_seconds": 0.375,
+                "end_seconds": 2.875,
+                "text": "Слева: назовите услугу.",
+                "asr_confidence": None,
+            },
+            {
+                "source_id": "Р02",
+                "role": "client",
+                "start_seconds": 1.125,
+                "end_seconds": 3.625,
+                "text": "Справа:  нужны документы?",
+                "asr_confidence": 0.91,
+            },
+            {
+                "source_id": "Р03",
+                "role": "operator",
+                "start_seconds": 4.0,
+                "end_seconds": 9.5,
+                "text": "Слева: нужен паспорт.",
+                "asr_confidence": None,
+            },
+            {
+                "source_id": "Р04",
+                "role": "client",
+                "start_seconds": 123.456,
+                "end_seconds": 124.789,
+                "text": "Справа: понятно, спасибо.",
+                "asr_confidence": None,
+            },
+        ]
+        self.assertEqual(_request_body(summary), {"transcript": expected})
+        self.assertEqual(_request_body(resolution), {"transcript": expected})
+        self.assertNotIn("question_resolved", summary["messages"][0]["content"])
+        self.assertNotIn("caller_name", resolution["messages"][0]["content"])
+        self.assertEqual(
+            _request_body(tone),
+            {
+                "transcript": [expected[1], expected[3]],
+                "acoustics": {"granularity": "speaker_summary", "client": ["positive", "other"]},
+            },
         )
-        transcript, diarized, emotions = _sample_inputs()
-        report = await stereo.generate(transcript, diarized, emotions)
+        self.assertEqual(tone["chat_template_kwargs"], {"reasoning_effort": "medium"})
+        for req, name, field, expected_fields, ids, count in (
+            (
+                summary,
+                "call_summary",
+                "caller_name",
+                {"caller_name", "summary"},
+                [],
+                0,
+            ),
+            (
+                resolution,
+                "question_resolution",
+                "question_resolved",
+                {"question_resolved"},
+                ["Р01", "Р02", "Р03", "Р04"],
+                5,
+            ),
+            (
+                tone,
+                "dialogue_background",
+                "emotional_assessment",
+                {"emotional_assessment"},
+                ["Р02", "Р04"],
+                3,
+            ),
+        ):
+            with self.subTest(branch=name):
+                self.assertEqual(req["model"], "inkling")
+                self.assertEqual(req["seed"], 20261208)
+                self.assertTrue(req["messages"][0]["content"].endswith("\n"), name)
+                self.assertFalse(req["messages"][0]["content"].endswith("\n\n"), name)
+                self.assertEqual(req["max_tokens"], 8192)
+                self.assertFalse(req["stream"])
+                self.assertFalse(req["cache_prompt"])
+                self.assertEqual((req["temperature"], req["top_p"], req["top_k"]), (1, 0.95, 20))
+                response_format = req["response_format"]
+                self.assertEqual(response_format["type"], "json_schema")
+                spec = response_format["json_schema"]
+                self.assertEqual(spec["name"], name)
+                self.assertTrue(spec["strict"])
+                schema = spec["schema"]
+                self.assertEqual(set(schema["required"]), expected_fields)
+                self.assertEqual(set(schema["properties"]), expected_fields)
+                self.assertFalse(schema["additionalProperties"])
+                block = schema["properties"][field]
+                self.assertFalse(block["additionalProperties"])
+                if field == "caller_name":
+                    self.assertEqual(set(block["properties"]), {"value", "confidence"})
+                    continue
+                evidence = block["properties"]["evidence"]
+                self.assertEqual(evidence["maxItems"], count)
+                self.assertFalse(evidence["items"]["additionalProperties"])
+                self.assertEqual(evidence["items"]["properties"]["source_id"]["enum"], ids)
 
+        self.assertEqual(report.recording_id, RID)
         self.assertIsNone(report.caller_name)
         self.assertEqual(report.operator_speaker, "SPEAKER_00")
         self.assertEqual(report.client_speaker, "SPEAKER_01")
+        self.assertEqual(report.summary, "Оператор назвал нужный документ, запись не оформил.")
+        self.assertEqual(report.question_resolved.value, "partial")
+        self.assertEqual(
+            report.question_resolved.evidence, ("[00:04-00:09] Оператор: назвал документ.",)
+        )
         self.assertEqual(report.satisfaction, Satisfaction.NEUTRAL)
-        self.assertEqual(report.emotional_assessment.operator_emotions, ("angry",))
         self.assertEqual(report.emotional_assessment.client_emotions, ("positive", "other"))
+        self.assertEqual(report.emotional_assessment.operator_emotions, ("angry",))
         self.assertEqual(
-            report.question_resolved.evidence,
-            (
-                "[00:00-00:09] Оператор: поприветствовал звонящего.",
-                "[00:10-00:14] Клиент: Клиент поблагодарил.",
-            ),
+            report.emotional_assessment.evidence, ("[02:03-02:04] Клиент: завершил разговор.",)
         )
-        self.assertEqual(
-            report.emotional_assessment.evidence,
-            (
-                "[00:00-00:09] Оператор: Деловой тон оператор и спокойный голос.",
-                "[00:10-00:14] Клиент: Тёплое прощание, говорящий не помешал.",
-            ),
-        )
-        self.assertEqual(report.summary, "Клиент получил консультацию; нейтральная реакция.")
-        self.assertNotIn("SPEAKER_00", report.emotional_assessment.overall)
-        self.assertNotIn("SPEAKER_01", report.emotional_assessment.overall)
-        self.assertNotIn("UNKNOWN", " ".join(report.emotional_assessment.evidence))
-        self.assertIn("нейтральная реакция", report.summary)
 
-    async def test_silent_channel_has_empty_deterministic_emotions_and_unknown_speaker(
-        self,
-    ) -> None:
-        async def fake_post_json(url: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
-            content = {
-                "caller_name": {"value": "unknown", "confidence": 0.0},
-                "question_resolved": {
-                    "value": "yes",
-                    "confidence": 0.8,
-                    "evidence": [{"source_id": "Р01", "fact": "Приветствие."}],
-                },
-                "emotional_assessment": {
-                    "value": "neutral",
-                    "confidence": 0.8,
-                    "overall": "Короткий разговор.",
-                    "evidence": [{"source_id": "Р01", "fact": "Ровный голос."}],
-                },
-                "summary": "Оператор ответил на звонок.",
-            }
-            return {"choices": [{"message": {"content": json.dumps(content, ensure_ascii=False)}}]}
+    async def test_missing_caller_never_uses_operator_text_or_ser(self) -> None:
+        requests: list[dict[str, Any]] = []
 
-        stereo = StereoInklingReportGenerator(
-            "http://inkling.local/v1",
-            "inkling",
-            lambda: NOW,
-            StereoDialogueAssembler(),
-            post_json=fake_post_json,
-        )
+        async def post(url: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
+            requests.append(payload)
+            name = payload["response_format"]["json_schema"]["name"]
+            return _response(
+                {
+                    "call_summary": _summary(),
+                    "question_resolution": _resolution("Р01"),
+                    "dialogue_background": _tone(None),
+                }[name]
+            )
+
         transcript, diarized, emotions = _sample_inputs()
-        op_only_t = Transcript(RID, "ru", (transcript.segments[0],), transcript.segments[0].text)
-        op_only_d = DiarizedTranscript(RID, (diarized.segments[0],), roles_from_channels=True)
-        op_only_e = EmotionAnalysis(RID, (emotions.segments[0],))
-
-        report = await stereo.generate(op_only_t, op_only_d, op_only_e)
-        self.assertEqual(report.operator_speaker, "SPEAKER_00")
+        operator = transcript.segments[0]
+        report = await _generator(post).generate(
+            Transcript(RID, "ru", (operator,), operator.text), diarized, emotions
+        )
+        self.assertEqual(len(requests), 3)
+        tone = requests[2]
+        self.assertEqual(
+            _request_body(tone),
+            {"transcript": [], "acoustics": {"granularity": "speaker_summary", "client": []}},
+        )
+        schema = tone["response_format"]["json_schema"]["schema"]
+        evidence = schema["properties"]["emotional_assessment"]["properties"]["evidence"]
+        self.assertEqual(evidence["maxItems"], 0)
+        self.assertNotIn("enum", evidence["items"]["properties"]["source_id"])
         self.assertEqual(report.client_speaker, "unknown")
+        self.assertEqual(report.satisfaction, Satisfaction.UNKNOWN)
         self.assertEqual(report.emotional_assessment.operator_emotions, ("angry",))
         self.assertEqual(report.emotional_assessment.client_emotions, ())
 
-    async def test_unknown_source_id_or_empty_fact_raises_invalid_request(self) -> None:
-        for bad_item in (
-            {"source_id": "Р99", "fact": "Факт"},
-            {"source_id": "Р01", "fact": "   "},
+    async def test_long_dialogue_keeps_last_source_id_without_caller_ser(self) -> None:
+        requests: list[dict[str, Any]] = []
+
+        async def post(url: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
+            requests.append(payload)
+            name = payload["response_format"]["json_schema"]["name"]
+            return _response(
+                {
+                    "call_summary": _summary(),
+                    "question_resolution": _resolution("Р01"),
+                    "dialogue_background": _tone("Р101"),
+                }[name]
+            )
+
+        span = TimeSpan.from_seconds
+        parts = tuple(
+            TranscriptSegment(span(i, i + 0.5), "Оператор", channel=0) for i in range(100)
+        )
+        parts += (TranscriptSegment(span(620.001, 621.999), "Последняя реплика.", channel=1),)
+        await _generator(post, 2000).generate(
+            Transcript(RID, "ru", parts, "Длинная запись"),
+            DiarizedTranscript(RID, (), roles_from_channels=True),
+            EmotionAnalysis(RID, ()),
+        )
+        self.assertEqual(len(requests), 3)
+        summary, resolution, tone = requests
+        self.assertEqual(len(_request_body(resolution)["transcript"]), 101)
+        self.assertEqual(_request_body(resolution)["transcript"][0]["source_id"], "Р01")
+        self.assertEqual(_request_body(summary), _request_body(resolution))
+        self.assertEqual(
+            _request_body(tone),
+            {
+                "transcript": [
+                    {
+                        "source_id": "Р101",
+                        "role": "client",
+                        "start_seconds": 620.001,
+                        "end_seconds": 621.999,
+                        "text": "Последняя реплика.",
+                        "asr_confidence": None,
+                    },
+                ],
+                "acoustics": {"granularity": "speaker_summary", "client": []},
+            },
+        )
+        self.assertEqual([req["max_tokens"] for req in requests], [2000] * 3)
+
+    async def test_split_rejects_malformed_branch_output(self) -> None:
+        for bad_branch, shape in (
+            ("call_summary", "blank_name"),
+            ("call_summary", "blank_summary"),
+            ("call_summary", "extra_key"),
+            ("call_summary", "bool_confidence"),
+            ("call_summary", "duplicate_key"),
+            ("call_summary", "wrong_finish"),
+            ("question_resolution", "foreign_source"),
+            ("question_resolution", "extra_key"),
+            ("question_resolution", "duplicate_key"),
+            ("question_resolution", "bool_confidence"),
+            ("question_resolution", "nonfinite_confidence"),
+            ("question_resolution", "too_many_evidence"),
+            ("question_resolution", "wrong_finish"),
+            ("dialogue_background", "blank_overall"),
+            ("dialogue_background", "foreign_source"),
+            ("dialogue_background", "operator_source"),
+            ("dialogue_background", "alternate_id_spelling"),
+            ("dialogue_background", "blank_evidence"),
+            ("dialogue_background", "too_many_evidence"),
+            ("dialogue_background", "bad_label"),
+            ("dialogue_background", "extra_key"),
+            ("dialogue_background", "duplicate_key"),
+            ("dialogue_background", "prefix"),
+            ("dialogue_background", "only_reasoning"),
+            ("dialogue_background", "wrong_finish"),
         ):
-            with self.subTest(bad_item=bad_item):
+            with self.subTest(branch=bad_branch, shape=shape):
+                requests: list[str] = []
 
-                async def fake_post_json(
-                    url: str, payload: dict[str, Any], timeout: int, item: dict[str, str] = bad_item
+                async def post(
+                    url: str,
+                    payload: dict[str, Any],
+                    timeout: int,
+                    branch: str = bad_branch,
+                    fault: str = shape,
+                    call_log: list[str] = requests,
                 ) -> dict[str, Any]:
-                    content = {
-                        "caller_name": {"value": "unknown", "confidence": 0.0},
-                        "question_resolved": {
-                            "value": "yes",
-                            "confidence": 0.8,
-                            "evidence": [item],
-                        },
-                        "emotional_assessment": {
-                            "value": "neutral",
-                            "confidence": 0.8,
-                            "overall": "Спокойный разговор.",
-                            "evidence": [],
-                        },
-                        "summary": "Итог.",
-                    }
-                    return {
-                        "choices": [
-                            {"message": {"content": json.dumps(content, ensure_ascii=False)}}
-                        ]
-                    }
+                    name = payload["response_format"]["json_schema"]["name"]
+                    call_log.append(name)
+                    key, content = {
+                        "call_summary": ("caller_name", _summary()),
+                        "question_resolution": ("question_resolved", _resolution()),
+                        "dialogue_background": ("emotional_assessment", _tone()),
+                    }[name]
+                    if name != branch:
+                        return _response(content)
+                    block = content[key]
+                    if fault == "blank_name":
+                        block["value"] = " "
+                    elif fault == "blank_summary":
+                        content["summary"] = "   "
+                    elif fault == "blank_overall":
+                        block["overall"] = " "
+                    elif fault == "foreign_source":
+                        block["evidence"][0]["source_id"] = "Р99"
+                    elif fault == "operator_source":
+                        block["evidence"][0]["source_id"] = "Р03"
+                    elif fault == "alternate_id_spelling":
+                        block["evidence"][0]["source_id"] = "P04"
+                    elif fault == "blank_evidence":
+                        block["evidence"][0]["fact"] = "   "
+                    elif fault == "too_many_evidence":
+                        block["evidence"] *= 6
+                    elif fault == "bad_label":
+                        block["value"] = "neutral-ish"
+                    elif fault == "extra_key":
+                        block["extra"] = "не выводить"
+                    elif fault == "bool_confidence":
+                        block["confidence"] = True
+                    elif fault == "nonfinite_confidence":
+                        block["confidence"] = float("nan")
+                    elif fault == "duplicate_key":
+                        raw = json.dumps(content)[:-1] + ", " + json.dumps({key: block})[1:]
+                        return _response(raw)
+                    elif fault == "prefix":
+                        return _response("Не JSON " + json.dumps(content))
+                    elif fault == "only_reasoning":
+                        response = _response("")
+                        response["choices"][0]["message"]["reasoning_content"] = json.dumps(content)
+                        return response
+                    elif fault == "wrong_finish":
+                        return _response(content, finish_reason="length")
+                    return _response(content)
 
-                stereo = StereoInklingReportGenerator(
-                    "http://inkling.local/v1",
-                    "inkling",
-                    lambda: NOW,
-                    StereoDialogueAssembler(),
-                    post_json=fake_post_json,
-                )
-                transcript, diarized, emotions = _sample_inputs()
-                with self.assertRaises(ReportGeneratorError):
-                    await stereo.generate(transcript, diarized, emotions)
-
-
-if __name__ == "__main__":
-    unittest.main()
+                with self.assertRaises(ReportGeneratorError) as error:
+                    await _generator(post).generate(*_sample_inputs())
+                self.assertEqual(error.exception.kind, ReportGeneratorError.Kind.INVALID_REQUEST)
+                self.assertNotIn("не выводить", str(error.exception))
+                order = ["call_summary", "question_resolution", "dialogue_background"]
+                self.assertEqual(requests, order[: order.index(bad_branch) + 1])

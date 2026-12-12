@@ -1130,6 +1130,20 @@ dialog::backdrop {
   margin-top: 1rem;
 }
 
+[data-report-intro] .outcome-grid {
+  margin: 0 0 1rem;
+}
+
+.report-section + .report-meta {
+  margin-top: 1rem;
+}
+
+@media (min-width: 1025px) {
+  .report-section + .report-meta {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 .outcome-card {
   display: grid;
   justify-items: start;
@@ -1252,6 +1266,15 @@ dialog::backdrop {
   line-height: 1.5;
 }
 
+.transcript-table .is-evidence-target {
+  outline: 0.125rem solid var(--teal);
+  outline-offset: -0.125rem;
+}
+
+.transcript-table .is-evidence-target > td {
+  background: var(--teal-soft);
+}
+
 .utterance-time {
   color: var(--muted);
   font-size: 0.75rem;
@@ -1299,11 +1322,12 @@ dialog::backdrop {
   background: #f6e8c8;
 }
 
-.report-note {
-  color: var(--muted);
-  margin-top: 0.75rem;
-  font-size: 0.8rem;
+.tone-summary {
+  margin: 0;
+  color: var(--navy);
+  font-size: 0.875rem;
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .assessment-evidence {
@@ -1322,6 +1346,41 @@ dialog::backdrop {
 
 .assessment-evidence li + li {
   margin-top: 0.4rem;
+}
+
+.evidence-location {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.45rem;
+  color: var(--muted);
+}
+
+.evidence-link {
+  display: inline-flex;
+  min-height: 1.5rem;
+  align-items: center;
+  color: var(--navy);
+  font-family: "IBM Plex Mono", monospace;
+  text-decoration: underline;
+  white-space: nowrap;
+}
+
+.evidence-link:hover {
+  color: var(--teal);
+}
+
+.assessment-evidence li p {
+  margin: 0.25rem 0 0;
+}
+
+.evidence-quote {
+  margin: 0.25rem 0 0.375rem;
+  border-inline-start: 0.125rem solid var(--teal);
+  padding-inline-start: 0.625rem;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  white-space: pre-wrap;
 }
 
 .report-review {

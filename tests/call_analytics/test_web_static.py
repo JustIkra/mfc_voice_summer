@@ -45,10 +45,8 @@ def test_dashboard_has_approved_structure_without_recording_controls() -> None:
     assert 'colspan="9"' in html
     assert "Общая уверенность" not in html
     assert "Уверенность акустической модели" not in html
-    assert (
-        "Значение «Нет акустических данных» отображается, когда для участника "
-        "не выделены голосовые сегменты."
-    ) in html
+    assert "Акустические метки голоса" not in html
+    assert "Нет акустических данных" not in html
     assert "<audio" not in html.lower()
     assert "upload" not in html.lower()
     assert "прослуш" not in html.lower()
