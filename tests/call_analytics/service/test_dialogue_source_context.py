@@ -56,7 +56,7 @@ def test_assembler_preserves_original_asr_even_when_alignment_splits_negation() 
         "SPEAKER_00",
     ]
     assert dialogue.overlap_spans == ()
-    g = InklingReportGenerator("unused", "qwen", lambda: datetime.now(UTC), DialogueAssembler())
+    g = InklingReportGenerator("unused", "inkling", lambda: datetime.now(UTC), DialogueAssembler())
     context = g.original_asr_context(dialogue)
     assert context[0]["text"] == original.segments[0].text
     assert context[0]["speaker_attribution_uncertain"] is True
@@ -73,7 +73,7 @@ def test_overlap_spans_require_distinct_simultaneous_speakers_and_merge_intersec
     source = diarized((0, 3, "SPEAKER_00"), (1, 2, "SPEAKER_01"), (1.5, 2.5, "SPEAKER_01"))
     dialogue = DialogueAssembler().assemble(original, source, EmotionAnalysis(RID, ()))
     assert dialogue.overlap_spans == (span(1, 2.5),)
-    g = InklingReportGenerator("unused", "qwen", lambda: datetime.now(UTC), DialogueAssembler())
+    g = InklingReportGenerator("unused", "inkling", lambda: datetime.now(UTC), DialogueAssembler())
     context = g.original_asr_context(dialogue)
     assert context[0]["detected_overlap_spans"] == [{"start_seconds": 1, "end_seconds": 2}]
     assert context[0]["speaker_attribution_uncertain"] is True
@@ -86,7 +86,7 @@ def test_touching_utterance_boundaries_do_not_make_asr_speaker_ambiguous() -> No
     dialogue = DialogueAssembler().assemble(
         original, diarized((0, 1, "SPEAKER_00"), (1, 2, "SPEAKER_01")), EmotionAnalysis(RID, ())
     )
-    g = InklingReportGenerator("unused", "qwen", lambda: datetime.now(UTC), DialogueAssembler())
+    g = InklingReportGenerator("unused", "inkling", lambda: datetime.now(UTC), DialogueAssembler())
     context = g.original_asr_context(dialogue)
     assert context == []
     user = g.build_request(dialogue, "clean")["messages"][1]["content"]

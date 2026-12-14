@@ -11,7 +11,7 @@ from domain import AudioBlob, CallRecording, RecordingId
 
 
 class InMemoryRecordingSource(CallRecordingSource):
-    """Словарный источник записей для демо/тестов.
+    """Словарный источник записей для тестов.
 
     Хранит метаданные записей и их аудио в памяти. `fetch_audio` на
     отсутствующий идентификатор бросает контрактную ошибку

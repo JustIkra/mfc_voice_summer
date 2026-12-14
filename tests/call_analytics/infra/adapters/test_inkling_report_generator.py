@@ -36,7 +36,7 @@ def test_extract_json_object_rejects_reasoning_without_final_json() -> None:
 
 
 @pytest.mark.asyncio
-async def test_qwen_report_uses_schema_and_preserves_dialogue_and_generation_settings() -> None:
+async def test_inkling_preserves_schema_dialogue_and_generation_settings() -> None:
     captured: dict[str, Any] = {}
 
     async def fake_post_json(url: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:

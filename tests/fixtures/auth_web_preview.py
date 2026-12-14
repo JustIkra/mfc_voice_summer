@@ -13,27 +13,20 @@ import uvicorn
 from auth.bootstrap import AuthSettings, build_auth_application
 from auth.passwords import PasswordHasher
 from call_analytics.dev_web import create_dev_app
-from call_analytics.infra.adapters.in_memory import (
-    InMemoryDashboardRepository,
-    InMemorySyncRunRepository,
-)
-from call_analytics.infra.adapters.reporting import ReportLabReportRenderer
-from call_analytics.report_view import render_legacy_report_pdf
-from call_analytics.service import DashboardService
 from call_analytics.service.dashboard import (
     CallListItem,
     DashboardSummary,
     OperatorSummary,
 )
-from call_analytics.web import create_app
 from domain import RecordingId
-from tests.call_analytics.test_web import (
+from tests.fixtures.dashboard import (
     CALL_ID,
     NOW,
     REPORT_PAYLOAD,
     FakeFinalReportRepository,
-    FakeRecordingArchive,
+    create_fixture_app,
 )
+from tests.fixtures.in_memory import InMemoryDashboardRepository
 
 offset = [timedelta(0)]
 SECOND_CALL_ID = "cdr:group-002"
@@ -264,20 +257,13 @@ def build_preview_backend():
             needs_review=True,
         ),
     ]
-    service = DashboardService(
-        dashboard=InMemoryDashboardRepository(
-            summary,
-            operators,
-            calls,
-            processing={"pending": 3, "running": 1, "done": 4, "failed": 0},
-        ),
-        reports=PreviewReportRepository(),
-        sync_runs=InMemorySyncRunRepository(),
-        archive=FakeRecordingArchive(),
-        render_current_pdf=ReportLabReportRenderer().render_payload,
-        render_legacy_pdf=render_legacy_report_pdf,
+    dashboard = InMemoryDashboardRepository(
+        summary,
+        operators,
+        calls,
+        processing={"pending": 3, "running": 1, "done": 4, "failed": 0},
     )
-    return create_app(lambda: service, clock=lambda: NOW, require_auth=False)
+    return create_fixture_app(dashboard, PreviewReportRepository())
 
 
 def create_preview():

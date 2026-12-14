@@ -2,12 +2,6 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from call_analytics.infra.adapters.noop import (
-    NoopDiarizer,
-    NoopEmotionRecognizer,
-    NoopReportGenerator,
-    NoopTranscriber,
-)
 from domain import (
     AudioBlob,
     ChannelLayout,
@@ -19,18 +13,26 @@ from domain import (
     Transcript,
     TranscriptSegment,
 )
+from tests.fixtures.noop import (
+    NoopDiarizer,
+    NoopEmotionRecognizer,
+    NoopReportGenerator,
+    NoopTranscriber,
+)
 
 pytestmark = pytest.mark.asyncio
 MSK = timezone(timedelta(hours=3))
 RID = RecordingId("rec-1")
 
 
-async def test_noop_transcriber_returns_deterministic_transcript() -> None:
+async def test_noop_transcriber_preserves_each_recording_id() -> None:
     blob = AudioBlob(data=b"x", codec="wav", layout=ChannelLayout.STEREO)
-    tr = await NoopTranscriber(RID).transcribe(RID, blob)
-    assert isinstance(tr, Transcript)
-    assert tr.recording_id == RID
-    assert tr.segments
+    transcriber = NoopTranscriber()
+    for recording_id in (RID, RecordingId("rec-2")):
+        transcript = await transcriber.transcribe(recording_id, blob)
+        assert isinstance(transcript, Transcript)
+        assert transcript.recording_id == recording_id
+        assert transcript.segments
 
 
 async def test_noop_diarizer_maps_channel_to_role() -> None:

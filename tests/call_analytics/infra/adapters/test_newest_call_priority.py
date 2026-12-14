@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from call_analytics.infra.adapters.in_memory import InMemoryCallRepository, InMemoryJobRepository
 from call_analytics.infra.adapters.local_dir.job_repository import LocalJobRepository
 from call_analytics.infra.adapters.sqlite import SqliteCallRepository, SqliteDatabase
 from domain import CallProcessingJob, CallRecording, ChannelLayout, JobStage, JobStatus, RecordingId
+from tests.fixtures.in_memory import InMemoryCallRepository, InMemoryJobRepository
 
 MSK = timezone(timedelta(hours=3))
 NOW = datetime(2026, 11, 6, 12, tzinfo=MSK)

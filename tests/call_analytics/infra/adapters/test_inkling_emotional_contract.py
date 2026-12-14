@@ -176,7 +176,7 @@ def test_generated_system_preserves_all_answered_yes_and_no_help_no_boundaries()
 
 @pytest.mark.parametrize("index", [0, 1, 2])
 def test_offline_controls_build_current_request_without_dropping_dialogue(index: int) -> None:
-    fixtures = Path(__file__).resolve().parents[3] / "fixtures" / "qwen_multi_goal_controls.json"
+    fixtures = Path(__file__).resolve().parents[3] / "fixtures" / "multi_goal_controls.json"
     control = json.loads(fixtures.read_text())[index]
     turns = tuple(
         DialogueUtterance(make_span(i * 5, i * 5 + 4), None, text, 0, 0, 1, None)
@@ -232,7 +232,7 @@ def test_new_contract_preserves_emotional_fields_in_domain_conversion() -> None:
         "поблагодарил",
     ],
 )
-def test_audit_regression_instructions_reach_qwen(instruction: str) -> None:
+def test_audit_regression_instructions_reach_inkling(instruction: str) -> None:
     system = generator().build_request(dialogue(()), "audit")["messages"][0]["content"]
     assert instruction in system
 

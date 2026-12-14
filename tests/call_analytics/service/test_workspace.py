@@ -6,17 +6,6 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from call_analytics.infra.adapters.in_memory import (
-    InMemoryArtifactStore,
-    InMemoryJobRepository,
-    InMemoryRecordingSource,
-)
-from call_analytics.infra.adapters.noop import (
-    NoopDiarizer,
-    NoopEmotionRecognizer,
-    NoopReportGenerator,
-    NoopTranscriber,
-)
 from call_analytics.service import CallProcessingService
 from call_analytics.service.ports import ProcessingMessage, ProcessingQueue
 from call_analytics.service.ports.application import RecordingInbox
@@ -35,6 +24,17 @@ from domain import (
     JobStatus,
     Period,
     RecordingId,
+)
+from tests.fixtures.in_memory import (
+    InMemoryArtifactStore,
+    InMemoryJobRepository,
+    InMemoryRecordingSource,
+)
+from tests.fixtures.noop import (
+    NoopDiarizer,
+    NoopEmotionRecognizer,
+    NoopReportGenerator,
+    NoopTranscriber,
 )
 
 MSK = timezone(timedelta(hours=3))
@@ -107,7 +107,7 @@ def build_workspace() -> tuple[PipelineWorkspace, MemoryQueue, InMemoryArtifactS
     inbox = MemoryInbox(source, now)
     pipeline = CallProcessingService(
         source=source,
-        transcriber=NoopTranscriber(recording_id),
+        transcriber=NoopTranscriber(),
         diarizer=NoopDiarizer(),
         emotion_recognizer=NoopEmotionRecognizer(),
         report_generator=NoopReportGenerator(generated_at=now),

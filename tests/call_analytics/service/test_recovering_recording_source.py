@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 
 from call_analytics.infra.adapters.archive import FilesystemRecordingArchive
-from call_analytics.infra.adapters.in_memory import InMemoryCallRepository
 from call_analytics.infra.adapters.transient import FilesystemRecordingWorkspace
 from call_analytics.service.ports import (
     CallRecordingSourceError,
@@ -28,6 +27,7 @@ from domain import (
     RecordingId,
     SourceRecordingIdentity,
 )
+from tests.fixtures.in_memory import InMemoryCallRepository
 
 pytestmark = pytest.mark.asyncio
 MSK = timezone(timedelta(hours=3))

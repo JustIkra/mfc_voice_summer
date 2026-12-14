@@ -6,13 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from call_analytics.infra.adapters.in_memory import InMemoryProcessingQueue
 from call_analytics.infra.adapters.queue.rabbitmq import (
     RabbitMQProcessingQueue,
     decode_processing_message,
     encode_processing_message,
 )
 from domain import RecordingId
+from tests.fixtures.in_memory import InMemoryProcessingQueue
 
 MSK = timezone(timedelta(hours=3))
 NOW = datetime(2026, 11, 6, 12, tzinfo=MSK)

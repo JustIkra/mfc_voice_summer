@@ -2,12 +2,6 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from call_analytics.infra.adapters.in_memory import (
-    InMemoryArtifactStore,
-    InMemoryCallRepository,
-    InMemoryJobRepository,
-    InMemoryRecordingSource,
-)
 from call_analytics.infra.ports import CallRecordingSourceError, Period
 from domain import (
     AudioBlob,
@@ -21,6 +15,12 @@ from domain import (
     RecordingId,
     SourceRecordingIdentity,
     Transcript,
+)
+from tests.fixtures.in_memory import (
+    InMemoryArtifactStore,
+    InMemoryCallRepository,
+    InMemoryJobRepository,
+    InMemoryRecordingSource,
 )
 
 pytestmark = pytest.mark.asyncio

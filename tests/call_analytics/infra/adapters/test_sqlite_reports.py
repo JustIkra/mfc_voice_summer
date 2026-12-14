@@ -30,6 +30,7 @@ from domain import (
     SourceRecordingIdentity,
     Transcript,
 )
+from tests.fixtures.in_memory import InMemoryFinalReportRepository, InMemoryJobRepository
 
 pytestmark = pytest.mark.asyncio
 MSK = timezone(timedelta(hours=3))
@@ -150,8 +151,6 @@ async def test_finalize_rolls_back_report_when_status_update_fails(tmp_path: Pat
 async def test_reprocessing_keeps_first_payload(tmp_path: Path, backend: str) -> None:
     from dataclasses import replace
 
-    from call_analytics.infra.adapters.in_memory.repositories import InMemoryFinalReportRepository
-
     database = _database(tmp_path)
     recording = _recording()
     await SqliteCallRepository(database).register(
@@ -187,11 +186,6 @@ async def test_reprocessing_keeps_first_payload(tmp_path: Path, backend: str) ->
 
 async def test_failed_job_save_does_not_publish_or_archive_an_in_memory_report(monkeypatch):
     from dataclasses import replace
-
-    from call_analytics.infra.adapters.in_memory import (
-        InMemoryFinalReportRepository,
-        InMemoryJobRepository,
-    )
 
     jobs = InMemoryJobRepository()
     reports = InMemoryFinalReportRepository(jobs)

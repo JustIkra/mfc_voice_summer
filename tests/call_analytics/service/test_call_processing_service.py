@@ -4,18 +4,6 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from call_analytics.infra.adapters.in_memory import (
-    InMemoryArtifactStore,
-    InMemoryCallRepository,
-    InMemoryFinalReportRepository,
-    InMemoryJobRepository,
-)
-from call_analytics.infra.adapters.noop import (
-    NoopDiarizer,
-    NoopEmotionRecognizer,
-    NoopReportGenerator,
-    NoopTranscriber,
-)
 from call_analytics.infra.ports import TranscriberError
 from call_analytics.service import CallProcessingService
 from call_analytics.service.ports import RecordingWorkspace, Transcriber
@@ -31,6 +19,18 @@ from tests.call_analytics.service.conftest import (
     FailingTranscriber,
     FakeRecordingSource,
     stereo_blob,
+)
+from tests.fixtures.in_memory import (
+    InMemoryArtifactStore,
+    InMemoryCallRepository,
+    InMemoryFinalReportRepository,
+    InMemoryJobRepository,
+)
+from tests.fixtures.noop import (
+    NoopDiarizer,
+    NoopEmotionRecognizer,
+    NoopReportGenerator,
+    NoopTranscriber,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -82,7 +82,7 @@ def _service(
 ):
     return CallProcessingService(
         source=FakeRecordingSource({RID.value: stereo_blob()}),
-        transcriber=transcriber or NoopTranscriber(RID),
+        transcriber=transcriber or NoopTranscriber(),
         diarizer=NoopDiarizer(),
         emotion_recognizer=NoopEmotionRecognizer(),
         report_generator=report_generator or NoopReportGenerator(generated_at=NOW),
@@ -124,9 +124,7 @@ async def test_run_next_stage_is_idempotent_for_completed_stage() -> None:
 
 async def test_failed_stage_then_retry_recomputes_only_failed_stage() -> None:
     jobs, artifacts = InMemoryJobRepository(), InMemoryArtifactStore()
-    failing = FailingTranscriber(
-        error=TranscriberError.timeout("медленно"), then=NoopTranscriber(RID)
-    )
+    failing = FailingTranscriber(error=TranscriberError.timeout("медленно"), then=NoopTranscriber())
     service = _service(jobs, artifacts, transcriber=failing)
     await service.enqueue(_recording())
 
@@ -149,7 +147,7 @@ async def test_unexpected_programming_error_is_not_recorded_as_stage_failure() -
         artifacts,
         transcriber=FailingTranscriber(
             error=AssertionError("bug in adapter"),
-            then=NoopTranscriber(RID),
+            then=NoopTranscriber(),
         ),
     )
     await service.enqueue(_recording())

@@ -5,16 +5,6 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from call_analytics.infra.adapters.in_memory import (
-    InMemoryArtifactStore,
-    InMemoryJobRepository,
-)
-from call_analytics.infra.adapters.noop import (
-    NoopDiarizer,
-    NoopEmotionRecognizer,
-    NoopReportGenerator,
-    NoopTranscriber,
-)
 from call_analytics.infra.adapters.reporting import ReportLabReportRenderer
 from call_analytics.infra.adapters.reporting.pdf import (
     _emotional_tone,
@@ -35,6 +25,17 @@ from domain import (
     Transcript,
 )
 from tests.call_analytics.service.conftest import FakeRecordingSource
+from tests.fixtures.dashboard import REPORT_PAYLOAD
+from tests.fixtures.in_memory import (
+    InMemoryArtifactStore,
+    InMemoryJobRepository,
+)
+from tests.fixtures.noop import (
+    NoopDiarizer,
+    NoopEmotionRecognizer,
+    NoopReportGenerator,
+    NoopTranscriber,
+)
 
 pytestmark = pytest.mark.asyncio
 MSK = timezone(timedelta(hours=3))
@@ -167,8 +168,6 @@ async def test_payload_pdf_quotes_only_unique_evidence_sources(monkeypatch) -> N
 async def test_payload_pdf_hides_confidence_and_only_shows_positive_review_tag(
     monkeypatch, confidence
 ) -> None:
-    from tests.call_analytics.test_web import REPORT_PAYLOAD
-
     payload = deepcopy(REPORT_PAYLOAD)
     payload["analysis"]["question_resolved"]["confidence"] = confidence
     payload["analysis"]["overall_confidence"] = confidence
@@ -189,7 +188,6 @@ async def test_payload_pdf_hides_confidence_and_only_shows_positive_review_tag(
 
 
 async def test_reportlab_renderer_sets_mfc_voice_metadata_without_anonymous() -> None:
-    from tests.call_analytics.test_web import REPORT_PAYLOAD
     from tests.fixtures.pdf_metadata import pdf_info_field
 
     renderer = ReportLabReportRenderer()
@@ -265,7 +263,7 @@ async def test_report_stage_saves_pdf_artifact_when_renderer_is_configured() -> 
         source=FakeRecordingSource(
             {RID.value: AudioBlob(data=b"x", codec="wav", layout=ChannelLayout.STEREO)}
         ),
-        transcriber=NoopTranscriber(RID),
+        transcriber=NoopTranscriber(),
         diarizer=NoopDiarizer(),
         emotion_recognizer=NoopEmotionRecognizer(),
         report_generator=NoopReportGenerator(generated_at=NOW),
@@ -294,7 +292,7 @@ async def test_report_renderer_failure_marks_job_failed_without_leaving_running(
         source=FakeRecordingSource(
             {RID.value: AudioBlob(data=b"x", codec="wav", layout=ChannelLayout.STEREO)}
         ),
-        transcriber=NoopTranscriber(RID),
+        transcriber=NoopTranscriber(),
         diarizer=NoopDiarizer(),
         emotion_recognizer=NoopEmotionRecognizer(),
         report_generator=NoopReportGenerator(generated_at=NOW),
@@ -327,7 +325,7 @@ async def test_report_renderer_programming_error_is_not_recorded_as_stage_failur
         source=FakeRecordingSource(
             {RID.value: AudioBlob(data=b"x", codec="wav", layout=ChannelLayout.STEREO)}
         ),
-        transcriber=NoopTranscriber(RID),
+        transcriber=NoopTranscriber(),
         diarizer=NoopDiarizer(),
         emotion_recognizer=NoopEmotionRecognizer(),
         report_generator=NoopReportGenerator(generated_at=NOW),

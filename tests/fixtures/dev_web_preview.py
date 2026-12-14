@@ -4,13 +4,12 @@ import httpx2 as httpx
 import uvicorn
 
 from call_analytics.dev_web import create_dev_app
-from tests.call_analytics.test_web import build_client
+from tests.fixtures.dashboard import build_dashboard_app
 
 
 def create_preview():
-    fixture_app = build_client().app
     return create_dev_app(
-        transport=httpx.ASGITransport(app=fixture_app),
+        transport=httpx.ASGITransport(app=build_dashboard_app()),
         require_auth=False,
     )
 

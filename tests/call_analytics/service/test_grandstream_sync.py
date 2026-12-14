@@ -7,12 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from call_analytics.infra.adapters.in_memory import (
-    InMemoryCallRepository,
-    InMemoryJobRepository,
-    InMemoryProcessingQueue,
-    InMemorySyncRunRepository,
-)
 from call_analytics.service import AudioBackfillResult, GrandstreamSyncService, SyncResult
 from call_analytics.service.ports import (
     ArchivedRecording,
@@ -41,6 +35,12 @@ from domain import (
     QueueIdentity,
     RecordingId,
     SourceRecordingIdentity,
+)
+from tests.fixtures.in_memory import (
+    InMemoryCallRepository,
+    InMemoryJobRepository,
+    InMemoryProcessingQueue,
+    InMemorySyncRunRepository,
 )
 
 pytestmark = pytest.mark.asyncio

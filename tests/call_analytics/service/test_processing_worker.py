@@ -6,17 +6,6 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from call_analytics.infra.adapters.in_memory import (
-    InMemoryArtifactStore,
-    InMemoryJobRepository,
-    InMemoryProcessingQueue,
-)
-from call_analytics.infra.adapters.noop import (
-    NoopDiarizer,
-    NoopEmotionRecognizer,
-    NoopReportGenerator,
-    NoopTranscriber,
-)
 from call_analytics.service import CallProcessingService, ProcessingWorker
 from call_analytics.service.ports import CallProcessingPipeline, RecordingWorkspace
 from domain import (
@@ -29,6 +18,17 @@ from domain import (
     RecordingId,
 )
 from tests.call_analytics.service.conftest import FakeRecordingSource
+from tests.fixtures.in_memory import (
+    InMemoryArtifactStore,
+    InMemoryJobRepository,
+    InMemoryProcessingQueue,
+)
+from tests.fixtures.noop import (
+    NoopDiarizer,
+    NoopEmotionRecognizer,
+    NoopReportGenerator,
+    NoopTranscriber,
+)
 
 pytestmark = pytest.mark.asyncio
 MSK = timezone(timedelta(hours=3))
@@ -108,7 +108,7 @@ async def test_worker_processes_queue_message_and_acknowledges_done_job() -> Non
         source=FakeRecordingSource(
             {RID.value: AudioBlob(data=b"x", codec="wav", layout=ChannelLayout.STEREO)}
         ),
-        transcriber=NoopTranscriber(RID),
+        transcriber=NoopTranscriber(),
         diarizer=NoopDiarizer(),
         emotion_recognizer=NoopEmotionRecognizer(),
         report_generator=NoopReportGenerator(generated_at=NOW),
@@ -207,7 +207,7 @@ async def test_worker_recovers_running_jobs_left_by_restart() -> None:
         source=FakeRecordingSource(
             {RID.value: AudioBlob(data=b"x", codec="wav", layout=ChannelLayout.STEREO)}
         ),
-        transcriber=NoopTranscriber(RID),
+        transcriber=NoopTranscriber(),
         diarizer=NoopDiarizer(),
         emotion_recognizer=NoopEmotionRecognizer(),
         report_generator=NoopReportGenerator(generated_at=NOW),
@@ -338,7 +338,7 @@ async def test_worker_acknowledges_canceled_job_without_processing_stages() -> N
         source=FakeRecordingSource(
             {RID.value: AudioBlob(data=b"x", codec="wav", layout=ChannelLayout.STEREO)}
         ),
-        transcriber=NoopTranscriber(RID),
+        transcriber=NoopTranscriber(),
         diarizer=NoopDiarizer(),
         emotion_recognizer=NoopEmotionRecognizer(),
         report_generator=NoopReportGenerator(generated_at=NOW),

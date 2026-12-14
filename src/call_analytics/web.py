@@ -3,8 +3,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from datetime import date, datetime, time, timedelta
+from functools import cache
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -16,7 +17,7 @@ from auth.domain import AuthError
 from auth.gateway import AuthVerifier
 from auth.integration import authorize_request, install_access_control
 from auth.service import AuthService
-from call_analytics.bootstrap import MSK, ApplicationFactory, AppSettings
+from call_analytics.bootstrap import MSK, ApplicationFactory
 from call_analytics.service import DashboardService
 from call_analytics.service.dashboard import CallPageRequest, DashboardFilter
 from domain import RecordingId
@@ -29,13 +30,6 @@ _REPORT_VERSION = Literal["current", "legacy"]
 _HEARTBEAT_SECONDS = 15
 
 
-@dataclass(slots=True)
-class _State:
-    factory: Callable[[], DashboardService]
-    clock: Callable[[], datetime]
-    dashboard: DashboardService | None = None
-
-
 def create_app(
     factory: Callable[[], DashboardService] | None = None,
     clock: Callable[[], datetime] | None = None,
@@ -45,15 +39,14 @@ def create_app(
     require_auth: bool | None = None,
     auth_cookie_secure: bool = True,
 ) -> FastAPI:
-    settings = AppSettings.from_env()
-    builder = ApplicationFactory(settings)
-    required = settings.auth_required if require_auth is None else require_auth
+    @cache
+    def dependencies() -> ApplicationFactory:
+        return ApplicationFactory()
+
+    required = dependencies().settings.auth_required if require_auth is None else require_auth
     if required and auth_service is None and auth_verifier is None:
-        auth_verifier = builder.auth_verifier
-    state = _State(
-        factory=factory or (lambda: builder.web().dashboard),
-        clock=clock or (lambda: datetime.now(MSK)),
-    )
+        auth_verifier = dependencies().auth_verifier
+    now = clock or (lambda: datetime.now(MSK))
     app = FastAPI(title="MFC Call Quality Dashboard", version="1.0.0")
     install_access_control(
         app,
@@ -63,10 +56,14 @@ def create_app(
         secure_cookies=auth_cookie_secure,
     )
 
-    def dashboard() -> DashboardService:
-        if state.dashboard is None:
-            state.dashboard = state.factory()
-        return state.dashboard
+    if factory is None:
+        services = dependencies()
+
+        def default_dashboard() -> DashboardService:
+            return services.dashboard
+
+        factory = default_dashboard
+    dashboard = cache(factory)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -106,7 +103,7 @@ def create_app(
             satisfaction,
             question_resolved,
             query,
-            state.clock(),
+            now(),
             needs_review=needs_review,
             report_version=report_version,
         )
@@ -133,7 +130,7 @@ def create_app(
             satisfaction,
             question_resolved,
             query,
-            state.clock(),
+            now(),
             needs_review=needs_review,
             report_version=report_version,
         )
@@ -172,7 +169,7 @@ def create_app(
             satisfaction,
             question_resolved,
             query,
-            state.clock(),
+            now(),
             needs_review=needs_review,
             report_version=report_version,
         )

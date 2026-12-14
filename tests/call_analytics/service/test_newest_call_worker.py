@@ -1,21 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from call_analytics.infra.adapters.in_memory import (
-    InMemoryArtifactStore,
-    InMemoryJobRepository,
-    InMemoryProcessingQueue,
-)
-from call_analytics.infra.adapters.noop import (
-    NoopDiarizer,
-    NoopEmotionRecognizer,
-    NoopReportGenerator,
-    NoopTranscriber,
-)
 from call_analytics.service import CallProcessingService, ProcessingWorker
 from call_analytics.service.ports import ProcessingQueueError
 from domain import AudioBlob, CallProcessingJob, CallRecording, ChannelLayout, JobStage, JobStatus
@@ -26,6 +14,17 @@ from tests.call_analytics.service.test_processing_worker import (
     ClearingWorkspace,
     FailingPipeline,
 )
+from tests.fixtures.in_memory import (
+    InMemoryArtifactStore,
+    InMemoryJobRepository,
+    InMemoryProcessingQueue,
+)
+from tests.fixtures.noop import (
+    NoopDiarizer,
+    NoopEmotionRecognizer,
+    NoopReportGenerator,
+    NoopTranscriber,
+)
 
 pytestmark = pytest.mark.asyncio
 MSK = timezone(timedelta(hours=3))
@@ -34,7 +33,6 @@ NOW = datetime(2026, 11, 6, 12, tzinfo=MSK)
 
 class TrackingTranscriber(NoopTranscriber):
     def __init__(self, queue: InMemoryProcessingQueue) -> None:
-        super().__init__(RecordingId("placeholder"))
         self.queue = queue
         self.processed: list[str] = []
         self.publications_at_start: list[tuple[RecordingId, ...]] = []
@@ -42,7 +40,7 @@ class TrackingTranscriber(NoopTranscriber):
     async def transcribe(self, recording_id, audio):
         self.processed.append(recording_id.value)
         self.publications_at_start.append(self.queue.published)
-        return replace(await super().transcribe(recording_id, audio), recording_id=recording_id)
+        return await super().transcribe(recording_id, audio)
 
 
 class FailingRepublishQueue(InMemoryProcessingQueue):
