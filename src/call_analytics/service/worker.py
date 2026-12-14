@@ -118,12 +118,16 @@ class ProcessingWorker:
                 await self._workspace.clear(job.recording_id)
             return
         recovered = job.recover_interrupted()
+        if self._workspace is not None:
+            await self._workspace.clear(recording_id)
         await self._jobs.save(recovered)
         await self._queue.publish(recovered.recording_id, started_at=recovered.call_started_at)
 
     async def recover_interrupted_jobs(self) -> int:
         recovered = 0
         for job in await self._jobs.list_by_status(JobStatus.RUNNING):
+            if self._workspace is not None:
+                await self._workspace.clear(job.recording_id)
             await self._jobs.save(job.recover_interrupted())
             await self._queue.publish(job.recording_id, started_at=job.call_started_at)
             recovered += 1
@@ -152,6 +156,8 @@ class ProcessingWorker:
                 exhausted += 1
                 continue
             recovered = job.recover_interrupted()
+            if self._workspace is not None:
+                await self._workspace.clear(job.recording_id)
             await self._jobs.save(recovered)
             await self._queue.publish(recovered.recording_id, started_at=recovered.call_started_at)
             requeued += 1

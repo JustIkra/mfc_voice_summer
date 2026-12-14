@@ -186,3 +186,29 @@ def test_legacy_pdf_preserves_historical_score_and_evidence(monkeypatch) -> None
     assert b"Original point" in pdf
     assert b": 4)" in pdf
     assert payload["schema_version"] == 1
+
+
+def test_legacy_pdf_sets_mfc_voice_document_metadata() -> None:
+    from call_analytics.report_view import pdf_document_metadata, render_legacy_report_pdf
+    from tests.fixtures.pdf_metadata import pdf_info_field
+
+    assert pdf_document_metadata("cdr:42") == {
+        "title": "МФЦ Голос",
+        "author": "МФЦ Голос",
+        "creator": "МФЦ Голос",
+        "subject": "Отчёт по звонку: cdr:42",
+    }
+    assert pdf_document_metadata(None, legacy=True) == {
+        "title": "МФЦ Голос",
+        "author": "МФЦ Голос",
+        "creator": "МФЦ Голос",
+        "subject": "Исходный отчёт по звонку",
+    }
+
+    pdf = render_legacy_report_pdf({"schema_version": 1, "call": {"id": "cdr:legacy-7"}})
+    assert b"anonymous" not in pdf
+    assert b"unspecified" not in pdf
+    assert pdf_info_field(pdf, "Title") == "МФЦ Голос"
+    assert pdf_info_field(pdf, "Author") == "МФЦ Голос"
+    assert pdf_info_field(pdf, "Creator") == "МФЦ Голос"
+    assert pdf_info_field(pdf, "Subject") == "Исходный отчёт по звонку: cdr:legacy-7"

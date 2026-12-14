@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
+import pytest
 from fastapi.testclient import TestClient
 
 from call_analytics.infra.adapters.in_memory import (
@@ -204,6 +205,37 @@ def test_review_and_unknown_category_filters_reach_dashboard(monkeypatch) -> Non
     assert seen[-1].question_resolved == "unknown"
 
 
+@pytest.mark.parametrize(
+    ("path", "method"),
+    [
+        ("/api/dashboard/summary", "summary"),
+        ("/api/operators", "operators"),
+        ("/api/calls", "list_calls"),
+    ],
+)
+def test_dashboard_report_version_is_validated_and_forwarded(monkeypatch, path, method) -> None:
+    seen = []
+    original = getattr(InMemoryDashboardRepository, method)
+
+    async def capture(self, argument):
+        filters = argument.filters if hasattr(argument, "filters") else argument
+        seen.append(filters.report_version)
+        return await original(self, argument)
+
+    monkeypatch.setattr(InMemoryDashboardRepository, method, capture)
+    client = build_client()
+    assert client.get(path, params={"report_version": "legacy"}).status_code == 200
+    assert seen[-1] == "legacy"
+    if path == "/api/dashboard/summary":
+        assert (
+            client.get(path, params={"report_version": "legacy"}).json()["report_version"]
+            == "legacy"
+        )
+    assert client.get(path).status_code == 200
+    assert seen[-1] == "current"
+    assert client.get(path, params={"report_version": "invalid"}).status_code == 422
+
+
 def test_call_list_is_server_paginated_and_has_no_audio_fields() -> None:
     response = build_client().get(
         "/api/calls",
@@ -223,6 +255,8 @@ def test_call_list_is_server_paginated_and_has_no_audio_fields() -> None:
 
 
 def test_report_and_pdf_are_loaded_from_canonical_payload() -> None:
+    from tests.fixtures.pdf_metadata import pdf_info_field
+
     client = build_client()
 
     report = client.get(f"/api/calls/{CALL_ID}/report")
@@ -233,6 +267,9 @@ def test_report_and_pdf_are_loaded_from_canonical_payload() -> None:
     assert pdf.status_code == 200
     assert pdf.headers["content-type"] == "application/pdf"
     assert pdf.content.startswith(b"%PDF")
+    assert b"anonymous" not in pdf.content
+    assert pdf_info_field(pdf.content, "Title") == "МФЦ Голос"
+    assert pdf_info_field(pdf.content, "Author") == "МФЦ Голос"
 
 
 def test_report_exposes_audio_and_range_endpoint(tmp_path: Path) -> None:
@@ -398,9 +435,13 @@ def test_legacy_json_and_pdf_keep_original_content(monkeypatch) -> None:
         assert payload["download_pdf_url"] == versions[f"{version}_pdf_url"]
     assert payload["analysis"] == legacy["analysis"]
     assert payload["schema_version"] == 1
+    from tests.fixtures.pdf_metadata import pdf_info_field
+
     pdf = client.get(f"/api/calls/{CALL_ID}/report.pdf?version=legacy")
     assert pdf.status_code == 200
     assert pdf.content.startswith(b"%PDF")
+    assert b"anonymous" not in pdf.content
+    assert pdf_info_field(pdf.content, "Title") == "МФЦ Голос"
 
     async def load_pdf(self, recording_id, version="current"):
         return b"%PDF-archived-original" if version == "legacy" else None

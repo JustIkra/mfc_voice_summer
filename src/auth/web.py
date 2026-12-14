@@ -7,10 +7,10 @@ from contextlib import asynccontextmanager
 from fastapi import APIRouter, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 from auth.bootstrap import AuthSettings, build_auth_application
-from auth.domain import AuthError, AuthSession
+from auth.domain import AuthError, AuthSession, Role
 from auth.service import AuthService, csrf_token
 
 COOKIE_NAME = "mfc_session"
@@ -20,6 +20,7 @@ class LoginInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     username: str = Field(max_length=128)
     password: str = Field(max_length=1024)
+    remember_me: StrictBool = False
 
 
 class ProfileInput(BaseModel):
@@ -35,6 +36,7 @@ class ProfileInput(BaseModel):
 
 class CreateUserInput(ProfileInput):
     username: str = Field(max_length=128)
+    role: Role = "user"
 
 
 class ChangePasswordInput(BaseModel):
@@ -66,7 +68,6 @@ def install_auth_router(
     service: Callable[[], AuthService],
     *,
     secure_cookies: bool = True,
-    session_hours: int = 12,
     public_origin: str | None = None,
 ) -> None:
     router = APIRouter(prefix="/api/auth")
@@ -102,7 +103,7 @@ def install_auth_router(
         response.set_cookie(
             COOKIE_NAME,
             grant.token,
-            max_age=session_hours * 3600,
+            max_age=grant.cookie_max_age,
             httponly=True,
             secure=secure_cookies,
             samesite="lax",
@@ -113,7 +114,7 @@ def install_auth_router(
     @router.post("/login")
     def login(body: LoginInput, request: Request) -> JSONResponse:
         check_origin(request)
-        return reply(service().login(body.username, body.password))
+        return reply(service().login(body.username, body.password, remember_me=body.remember_me))
 
     @router.get("/me")
     @router.get("/session")
@@ -155,6 +156,7 @@ def install_auth_router(
             body.username,
             first_name=body.first_name,
             last_name=body.last_name,
+            role=body.role,
         )
         return JSONResponse(
             {"user": credentials.user, "temporary_password": credentials.temporary_password},
@@ -237,7 +239,6 @@ def create_app(
         app,
         get_service,
         secure_cookies=settings.cookie_secure,
-        session_hours=settings.session_hours,
         public_origin=settings.public_origin,
     )
 

@@ -6,8 +6,10 @@ import sqlite3
 from collections.abc import AsyncGenerator
 from contextlib import closing
 from datetime import datetime
+from threading import Lock
 
 from call_analytics.infra.adapters.sqlite.database import SqliteDatabase
+from call_analytics.infra.adapters.sqlite.legacy_dashboard import ensure_legacy_dashboard
 from call_analytics.service.ports import (
     CallListItem,
     CallPage,
@@ -22,6 +24,7 @@ from call_analytics.service.ports import (
 class SqliteDashboardRepository(DashboardRepository):
     def __init__(self, database: SqliteDatabase) -> None:
         self._database = database
+        self._legacy_lock = Lock()
 
     async def watch_revision(self) -> AsyncGenerator[int, None]:
         with closing(self._database.connect(check_same_thread=False)) as connection:
@@ -41,9 +44,17 @@ class SqliteDashboardRepository(DashboardRepository):
     async def processing_counts(self) -> dict[str, int]:
         return await asyncio.to_thread(self._processing_counts)
 
+    def _source(self, connection: sqlite3.Connection, filters: DashboardFilter) -> str:
+        if filters.report_version == "legacy":
+            with self._legacy_lock:
+                ensure_legacy_dashboard(connection)
+            return "legacy_dashboard_reports"
+        return "reports"
+
     def _summary(self, filters: DashboardFilter) -> DashboardSummary:
         where, parameters = _where(filters)
         with self._database.connect() as connection:
+            source = self._source(connection, filters)
             row = connection.execute(
                 f"""
                 SELECT COUNT(*) AS total_calls,
@@ -58,7 +69,7 @@ class SqliteDashboardRepository(DashboardRepository):
                        COALESCE(SUM(question_resolved = 'partial'), 0) AS partial_calls,
                        COALESCE(SUM(question_resolved = 'no'), 0) AS unresolved_calls,
                        COALESCE(SUM(question_resolved = 'unknown'), 0) AS unknown_resolution_calls
-                FROM reports r WHERE {where}
+                FROM {source} r WHERE {where}
             """,
                 parameters,
             ).fetchone()
@@ -86,6 +97,7 @@ class SqliteDashboardRepository(DashboardRepository):
     def _operators(self, filters: DashboardFilter) -> list[OperatorSummary]:
         where, parameters = _where(filters)
         with self._database.connect() as connection:
+            source = self._source(connection, filters)
             rows = connection.execute(
                 f"""
                 SELECT operator_id, operator_extension, operator_name, COUNT(*) AS total_calls,
@@ -95,7 +107,7 @@ class SqliteDashboardRepository(DashboardRepository):
                            AS resolved_percent,
                        SUM(attention_required) AS attention_calls,
                        SUM(needs_review) AS needs_review_calls
-                FROM reports r WHERE {where}
+                FROM {source} r WHERE {where}
                 GROUP BY operator_id, operator_extension, operator_name
                 ORDER BY resolved_percent DESC, operator_name, operator_id
             """,
@@ -108,14 +120,15 @@ class SqliteDashboardRepository(DashboardRepository):
         offset = (request.page - 1) * request.page_size
         direction = "ASC" if request.sort == "asc" else "DESC"
         with self._database.connect() as connection:
+            source = self._source(connection, request.filters)
             total_row = connection.execute(
-                f"SELECT COUNT(*) AS total_items FROM reports r WHERE {where}",
+                f"SELECT COUNT(*) AS total_items FROM {source} r WHERE {where}",
                 parameters,
             ).fetchone()
             rows = connection.execute(
                 f"""
                 WITH matched AS (
-                    SELECT r.call_id, r.started_at FROM reports r WHERE {where}
+                    SELECT r.call_id, r.started_at FROM {source} r WHERE {where}
                     ORDER BY r.started_at {direction}, r.call_id {direction} LIMIT ? OFFSET ?
                 )
                 SELECT r.call_id, r.recording_filenames_json, r.started_at, r.duration_seconds,
@@ -123,7 +136,7 @@ class SqliteDashboardRepository(DashboardRepository):
                        r.operator_extension, r.operator_name,
                        r.summary, r.satisfaction, r.question_resolved, r.emotional_confidence,
                        r.resolution_confidence, r.overall_confidence, r.needs_review
-                FROM matched m JOIN reports r ON r.call_id = m.call_id
+                FROM matched m JOIN {source} r ON r.call_id = m.call_id
                 ORDER BY m.started_at {direction}, m.call_id {direction}
             """,
                 (*parameters, request.page_size, offset),

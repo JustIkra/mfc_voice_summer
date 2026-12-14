@@ -9,7 +9,8 @@ from auth.database import AuthDatabase
 from auth.passwords import PasswordHasher
 
 
-def test_version_one_migrates_in_place_preserving_credentials_sessions_and_attempts(tmp_path):
+@pytest.mark.parametrize("version", [1, 2])
+def test_migration_preserves_profiles_credentials_sessions_and_attempts(tmp_path, version):
     path = tmp_path / "auth.sqlite3"
     now = datetime(2026, 11, 7, tzinfo=ZoneInfo("Europe/Moscow")).isoformat()
     encoded = PasswordHasher(1000).hash("DummyAdminPassword!42")
@@ -32,15 +33,28 @@ def test_version_one_migrates_in_place_preserving_credentials_sessions_and_attem
             "INSERT INTO users VALUES(?,?,?,?,?,?,?,?)",
             ("admin-id", "admin", "admin", 0, 0, now, now, encoded),
         )
+        if version == 2:
+            c.execute("ALTER TABLE users ADD COLUMN first_name TEXT")
+            c.execute("ALTER TABLE users ADD COLUMN last_name TEXT")
+            c.execute("UPDATE users SET first_name='Анна', last_name='Иванова'")
+            c.execute("PRAGMA user_version=2")
         c.execute("INSERT INTO sessions VALUES(?,?,?,?,?)", ("hash", "admin-id", now, now, None))
         c.execute("INSERT INTO login_attempts VALUES(?,?,?)", ("attempt", 3, now))
     database = AuthDatabase(path)
     database.migrate()
     database.migrate()
     with database.connect() as c:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert (
+            c.execute(
+                "SELECT count(*) FROM sqlite_master "
+                "WHERE type='index' AND name='users_single_admin'"
+            ).fetchone()[0]
+            == 0
+        )
         row = c.execute("SELECT * FROM users").fetchone()
-        assert row["first_name"] is None and row["last_name"] is None
+        expected_names = ("Анна", "Иванова") if version == 2 else (None, None)
+        assert (row["first_name"], row["last_name"]) == expected_names
         assert row["password_hash"] == encoded
         assert tuple(c.execute("SELECT * FROM sessions").fetchone()) == (
             "hash",
@@ -50,13 +64,20 @@ def test_version_one_migrates_in_place_preserving_credentials_sessions_and_attem
             None,
         )
         assert tuple(c.execute("SELECT * FROM login_attempts").fetchone()) == ("attempt", 3, now)
-    app = build_auth_application(AuthSettings(db_path=path), hasher=PasswordHasher(1000))
-    assert app.service.login("admin", "DummyAdminPassword!42").payload["user"]["id"] == "admin-id"
+    app = build_auth_application(
+        AuthSettings(db_path=path),
+        hasher=PasswordHasher(1000),
+        clock=lambda: datetime.fromisoformat(now),
+    )
+    session = app.service.login("admin", "DummyAdminPassword!42")
+    assert session.payload["user"]["id"] == "admin-id"
+    second = app.service.create_user(session.token, "second.admin", role="admin")
+    assert second.user["role"] == "admin"
 
 
 def test_newer_database_version_is_rejected(tmp_path):
     database = AuthDatabase(tmp_path / "auth.sqlite3")
     with database.connect() as c:
-        c.execute("PRAGMA user_version=3")
+        c.execute("PRAGMA user_version=4")
     with pytest.raises(ValueError, match="newer"):
         database.migrate()

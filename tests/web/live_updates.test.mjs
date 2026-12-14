@@ -124,7 +124,7 @@ test("selected schema1 renders in original v1 report format without overriding s
   app.setDataHandler((url) => url.includes("/report") ? reportReply(url.endsWith("legacy") ? legacy : reportPayload("current")) : null);
   await app.evaluate('openReport("schema1")'); await app.evaluate('selectReportVersion("legacy")');
   const html = app.element("#reportContent").innerHTML;
-  for (const text of ["Эмоция клиента", "Позитивно", "Вопрос решён", "Да", "Итог разговора", "Old summary", "Эмоциональный окрас", "Old acoustic description", "Раздражение"]) assert.ok(html.includes(text));
+  for (const text of ["Оценка клиента", "Доволен", "Вопрос решён", "Да", "Итог разговора", "Old summary", "Эмоциональный окрас", "Old acoustic description", "Раздражение"]) assert.ok(html.includes(text));
   assert.doesNotMatch(html, /Удовлетворённость клиента|Историческое описание|Акустические метки голоса|4\/5|Эмоциональный окрас диалога|Уверенность|\d+%/);
 });
 
@@ -301,8 +301,8 @@ test("legacy reports render original v1 layout while old summary remains explici
   await flush();
   app.evaluate('initializeAudioPlayer = () => {}; renderReport({schema_version:1,analysis:{satisfaction:"negative",emotional_assessment:{client_emotions:["angry"]},summary:"Старое описание"}});');
   const html = app.element("#reportContent").innerHTML;
-  assert.match(html, /Эмоция клиента/);
-  assert.match(html, /Негативно/);
+  assert.match(html, /Оценка клиента/);
+  assert.match(html, /Недоволен/);
   assert.match(html, /Итог разговора/);
   assert.match(html, /Старое описание/);
   assert.match(html, /Эмоциональный окрас/);
@@ -381,7 +381,8 @@ for (const reason of ["first_login","expired"]) {
     assert.deepEqual(app.requests.map(x=>x.url),["/api/auth/session"]);
     assert.equal(app.streams.length,0);
     assert.equal(app.element("#passwordForm").hidden,false);
-    assert.match(app.element("#passwordExplanation").textContent,/Временный пароль/);
+    assert.match(app.element("#passwordExplanation").textContent, reason === "expired" ? /60 дней/ : /Временный пароль/);
+    assert.equal(app.element("#currentPasswordField").hidden, reason !== "expired");
   });
 }
 
@@ -471,11 +472,12 @@ test("create permits empty optional names and credentials are copied then cleare
   app.setAuthHandler((url,opts)=>url==="/api/auth/users" ? authReply(opts.method==="POST" ? {user:{id:"new",username:"dummy.new"},temporary_password:password} : dummyUsers,opts.method==="POST" ? 201 : 200) : null);
   await app.evaluate("access.showUsers()");
   app.evaluate('access.openUserAction("create")');
-  assert.doesNotMatch(app.element("#userActionFields").innerHTML,/type="password"|name="role"/);
+  assert.doesNotMatch(app.element("#userActionFields").innerHTML,/type="password"/);
+  assert.match(app.element("#userActionFields").innerHTML,/name="role"/);
   app.element("#createUsername").value="dummy.new";
   await app.element("#userActionForm").listeners.submit(submit);
   const create=app.requests.find(x=>x.url==="/api/auth/users" && x.method==="POST");
-  assert.deepEqual(JSON.parse(create.body),{username:"dummy.new",first_name:"",last_name:""});
+  assert.deepEqual(JSON.parse(create.body),{username:"dummy.new",role:"user",first_name:"",last_name:""});
   assert.equal(create.headers["X-CSRF-Token"],"dummy-csrf");
   assert.match(app.element("#userActionFields").innerHTML,/DummyTemporary!12345/);
   assert.doesNotMatch(app.element("#usersList").innerHTML,/DummyTemporary/);

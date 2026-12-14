@@ -37,7 +37,6 @@ def install_access_control(
             app,
             lambda: service,
             secure_cookies=secure_cookies,
-            session_hours=int(service.session_lifetime.total_seconds() // 3600),
         )
     else:
         gateway = (

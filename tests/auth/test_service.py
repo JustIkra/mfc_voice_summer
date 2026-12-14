@@ -64,29 +64,98 @@ def test_temporary_first_change_exact_expiry_and_old_token_revocation(auth) -> N
     assert fresh.payload["password_warning"] is False
     assert fresh.payload["user"]["password_age_days"] == 59
     clock[0] += timedelta(microseconds=1)
-    state = app.service.session(fresh.token, full_access=True).payload
-    assert state["password_change_required"] is False
-    assert state["password_change_reason"] is None
-    assert state["password_warning"] is True
+    state = app.service.session(fresh.token).payload
+    assert state["password_change_required"] is True
+    assert state["password_change_reason"] == "expired"
+    assert state["user"]["must_change_password"] is True
     assert state["user"]["password_expired"] is True
     assert state["user"]["password_age_days"] == 60
-    assert state["user"]["status"] == "active"
+    assert state["user"]["status"] == "password_change_required"
+    with pytest.raises(AuthError, match="Требуется смена пароля"):
+        app.service.session(fresh.token, full_access=True)
 
 
-def test_admin_crud_resets_blocks_and_deletes_revoke_sessions(auth) -> None:
+@pytest.mark.parametrize("role", ["admin", "user"])
+@pytest.mark.parametrize("remember_me", [False, True])
+def test_age_gate_existing_session_and_rotation_preserve_remember_choice(auth, role, remember_me):
+    app, clock = auth
+    admin = app.service.login("admin", ADMIN_PASSWORD)
+    username, password = "admin", ADMIN_PASSWORD
+    if role == "user":
+        created = app.service.create_user(admin.token, "aged.user")
+        temporary = app.service.login("aged.user", created.temporary_password)
+        app.service.change_password(temporary.token, USER_PASSWORD, USER_PASSWORD)
+        username, password = "aged.user", USER_PASSWORD
+    clock[0] += timedelta(days=60) - timedelta(hours=1)
+    session = app.service.login(username, password, remember_me=remember_me)
+    assert session.payload["password_change_required"] is False
+    clock[0] += timedelta(hours=1)
+    assert app.service.session(session.token).payload["password_change_reason"] == "expired"
+    with pytest.raises(AuthError) as denied:
+        app.service.session(session.token, full_access=True)
+    assert denied.value.code == "password_change_required"
+    with pytest.raises(AuthError) as current_required:
+        app.service.change_password(
+            session.token, "DifferentDummyPassword!42", "DifferentDummyPassword!42"
+        )
+    assert current_required.value.code == "current_password_required"
+    changed = app.service.change_password(
+        session.token, "DifferentDummyPassword!42", "DifferentDummyPassword!42", password
+    )
+    assert changed.payload["password_change_required"] is False
+    assert changed.payload["user"]["is_blocked"] is False
+    assert changed.payload["password_age_days"] == 0
+    assert changed.cookie_max_age == (30 * 86400 if remember_me else None)
+    with pytest.raises(AuthError):
+        app.service.session(session.token)
+    assert app.service.session(changed.token, full_access=True)
+
+
+def test_remembered_session_has_fixed_expiry_and_logout_revokes_it(auth):
+    app, clock = auth
+    start = clock[0]
+    session = app.service.login("admin", ADMIN_PASSWORD, remember_me=True)
+    assert session.cookie_max_age == 30 * 86400
+    clock[0] += timedelta(days=29)
+    state = app.service.session(session.token, full_access=True)
+    assert datetime.fromisoformat(state.payload["session_expires_at"]) == start + timedelta(days=30)
+    assert state.cookie_max_age == 86400
+    clock[0] += timedelta(days=1)
+    with pytest.raises(AuthError) as expired:
+        app.service.session(session.token)
+    assert expired.value.status_code == 401
+    session = app.service.login("admin", ADMIN_PASSWORD, remember_me=True)
+    app.service.logout(session.token)
+    with pytest.raises(AuthError):
+        app.service.session(session.token)
+
+
+def test_remember_choice_survives_temporary_password_change(auth):
+    app, _ = auth
+    admin = app.service.login("admin", ADMIN_PASSWORD)
+    created = app.service.create_user(admin.token, "remembered.user")
+    session = app.service.login("remembered.user", created.temporary_password, remember_me=True)
+    changed = app.service.change_password(session.token, USER_PASSWORD, USER_PASSWORD)
+    assert changed.cookie_max_age == 30 * 86400
+    assert not changed.payload["password_change_required"]
+    assert app.service.session(changed.token, full_access=True).cookie_max_age == 30 * 86400
+
+
+@pytest.mark.parametrize("remember_me", [False, True])
+def test_admin_crud_resets_blocks_and_deletes_revoke_sessions(auth, remember_me) -> None:
     app, _ = auth
     admin = app.service.login("admin", ADMIN_PASSWORD)
     created = app.service.create_user(admin.token, "demo.user")
     with pytest.raises(AuthError) as duplicate:
         app.service.create_user(admin.token, "DEMO.USER")
     assert duplicate.value.status_code == 409
-    user = app.service.login("demo.user", created.temporary_password)
+    user = app.service.login("demo.user", created.temporary_password, remember_me=remember_me)
     uid = created.user["id"]
     reset = app.service.reset_password(admin.token, uid)
     assert reset.temporary_password != created.temporary_password
     with pytest.raises(AuthError):
         app.service.session(user.token)
-    user = app.service.login("demo.user", reset.temporary_password)
+    user = app.service.login("demo.user", reset.temporary_password, remember_me=remember_me)
     app.service.block_user(admin.token, uid, blocked=True)
     with pytest.raises(AuthError) as blocked:
         app.service.login("demo.user", reset.temporary_password)
@@ -94,9 +163,9 @@ def test_admin_crud_resets_blocks_and_deletes_revoke_sessions(auth) -> None:
     with pytest.raises(AuthError):
         app.service.session(user.token)
     app.service.block_user(admin.token, uid, blocked=False)
-    assert app.service.login("demo.user", reset.temporary_password).payload[
-        "password_change_required"
-    ]
+    assert app.service.login(
+        "demo.user", reset.temporary_password, remember_me=remember_me
+    ).payload["password_change_required"]
     app.service.delete_user(admin.token, uid)
     assert len(app.service.list_users(admin.token)) == 1
     with pytest.raises(AuthError) as protected:
@@ -133,6 +202,25 @@ def test_bootstrap_requires_secret_and_accepts_coordinator_hex_hash(tmp_path) ->
         hasher=PasswordHasher(1000),
     )
     assert app.service.login("admin", ADMIN_PASSWORD).payload["user"]["role"] == "admin"
+
+
+def test_additional_admin_requires_first_change_and_has_existing_admin_permissions(auth):
+    app, _ = auth
+    primary = app.service.login("admin", ADMIN_PASSWORD)
+    created = app.service.create_user(primary.token, "backup.admin", role="admin")
+    assert created.user["role"] == "admin"
+    backup = app.service.login("backup.admin", created.temporary_password)
+    with pytest.raises(AuthError):
+        app.service.list_users(backup.token)
+    backup = app.service.change_password(backup.token, USER_PASSWORD, USER_PASSWORD)
+    assert len(app.service.list_users(backup.token)) == 2
+    assert app.service.create_user(backup.token, "ordinary.user").user["role"] == "user"
+    for target in [primary.payload["user"]["id"], created.user["id"]]:
+        with pytest.raises(AuthError) as protected:
+            app.service.delete_user(backup.token, target)
+        assert protected.value.code == "admin_protected"
+    with pytest.raises(AuthError):
+        app.service.create_user(backup.token, "invalid.role", role="owner")
 
 
 def test_admin_can_reset_own_password_and_old_sessions_are_revoked(auth) -> None:

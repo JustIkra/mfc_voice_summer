@@ -25,6 +25,7 @@ _STATIC_DIR = Path(__file__).parent / "web_static"
 _SATISFACTION = Literal["positive", "neutral", "negative", "unknown"]
 _RESOLUTION = Literal["yes", "partial", "no", "unknown"]
 _SORT = Literal["asc", "desc"]
+_REPORT_VERSION = Literal["current", "legacy"]
 _HEARTBEAT_SECONDS = 15
 
 
@@ -89,6 +90,7 @@ def create_app(
 
     @app.get("/api/dashboard/summary")
     async def dashboard_summary(
+        report_version: _REPORT_VERSION = "current",
         needs_review: bool | None = None,
         date_from: date | None = None,
         date_to: date | None = None,
@@ -106,11 +108,16 @@ def create_app(
             query,
             state.clock(),
             needs_review=needs_review,
+            report_version=report_version,
         )
-        return dict(asdict(await dashboard().summary(filters)))
+        result = dict(asdict(await dashboard().summary(filters)))
+        if report_version == "legacy":
+            result["report_version"] = "legacy"
+        return result
 
     @app.get("/api/operators")
     async def list_operators(
+        report_version: _REPORT_VERSION = "current",
         needs_review: bool | None = None,
         date_from: date | None = None,
         date_to: date | None = None,
@@ -128,6 +135,7 @@ def create_app(
             query,
             state.clock(),
             needs_review=needs_review,
+            report_version=report_version,
         )
         return [
             {
@@ -145,6 +153,7 @@ def create_app(
 
     @app.get("/api/calls")
     async def list_calls(
+        report_version: _REPORT_VERSION = "current",
         needs_review: bool | None = None,
         date_from: date | None = None,
         date_to: date | None = None,
@@ -165,6 +174,7 @@ def create_app(
             query,
             state.clock(),
             needs_review=needs_review,
+            report_version=report_version,
         )
         result = await dashboard().calls(
             CallPageRequest(filters=filters, page=page, page_size=page_size, sort=sort)
@@ -275,6 +285,7 @@ def _filters(
     query: str,
     now: datetime,
     needs_review: bool | None = None,
+    report_version: str = "current",
 ) -> DashboardFilter:
     end_date = date_to or now.date()
     start_date = date_from or (end_date - timedelta(days=29))
@@ -288,6 +299,7 @@ def _filters(
         question_resolved=question_resolved,
         query=query.strip(),
         needs_review=needs_review,
+        report_version=report_version,
     )
 
 

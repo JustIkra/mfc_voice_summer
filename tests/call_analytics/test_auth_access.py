@@ -74,7 +74,7 @@ def test_all_analytics_endpoints_require_full_session(tmp_path, path) -> None:
 
 
 @pytest.mark.parametrize("path", ["/api/calls", "/api/dashboard/summary", "/api/operators"])
-def test_password_age_warning_does_not_block_analytics(tmp_path, path) -> None:
+def test_password_age_redirect_gate_blocks_analytics_until_change(tmp_path, path) -> None:
     from datetime import timedelta
 
     now = [datetime(2026, 11, 5, tzinfo=ZoneInfo("Europe/Moscow"))]
@@ -99,5 +99,19 @@ def test_password_age_warning_does_not_block_analytics(tmp_path, path) -> None:
         state = client.post(
             "/api/auth/login", json={"username": "admin", "password": "DummyAdminPassword!42"}
         ).json()
-        assert state["password_warning"] and not state["password_change_required"]
+        assert state["password_change_required"]
+        response = client.get(path)
+        assert response.status_code == 403
+        assert response.json()["code"] == "password_change_required"
+        changed = client.post(
+            "/api/auth/change-password",
+            json={
+                "current_password": "DummyAdminPassword!42",
+                "new_password": "DummyChangedPassword!42",
+                "confirm_password": "DummyChangedPassword!42",
+            },
+            headers={"X-CSRF-Token": state["csrf_token"]},
+        )
+        assert changed.status_code == 200
+        assert not changed.json()["password_change_required"]
         assert client.get(path).json() == {"ok": True}

@@ -1,8 +1,9 @@
-import { createAccessUI, plural } from "./access.js?v=admin-review-20261107-1";
-import { createNavigation } from "./navigation.js?v=admin-review-20261107-1";
+import { createAccessUI, plural } from "./access.js?v=current-stereo-20261202-1";
+import { createNavigation } from "./navigation.js?v=current-stereo-20261202-1";
 import { createDatePicker } from "./calendar.js";
 
 const state = {
+  reportVersion: "current",
   filters: { dateFrom: "", dateTo: "", operatorExtension: "", satisfaction: "", resolution: "", needsReview: "", sort: "asc", query: "" },
   page: 1,
   pageSize: 50,
@@ -14,7 +15,7 @@ const state = {
   controller: null,
 };
 
-const reportView = { active: "current", metadata: null, hasLegacy: false, embeddedLegacy: null, audio: null, loaded: false, loading: false, requestId: 0, controller: null };
+const reportView = { active: state.reportVersion, metadata: null, hasLegacy: false, embeddedLegacy: null, audio: null, loaded: false, loading: false, requestId: 0, controller: null };
 
 const labels = {
   positive: "Позитивно",
@@ -27,6 +28,8 @@ const labels = {
   operator: "Оператор",
   client: "Клиент",
 };
+
+const legacyAssessmentLabels = { positive: "Доволен", neutral: "Нейтрально", negative: "Недоволен", unknown: "Не определено" };
 
 const CALLS = ["звонок", "звонка", "звонков"];
 const REPORTS = ["отчёт", "отчёта", "отчётов"];
@@ -333,6 +336,7 @@ async function refresh({ keepOperators = false, background = false } = {}) {
     ];
     const [summary, operators, calls, sync] = await Promise.all(requests);
     if (controller.signal.aborted) return;
+    if (state.reportVersion === "legacy" && summary.report_version !== "legacy") throw new Error("Сервер не подтвердил источник старых отчётов. Обновите страницу или обратитесь к администратору.");
     state.summary = summary;
     state.operators = operators;
     state.calls = calls.items;
@@ -361,6 +365,7 @@ async function refresh({ keepOperators = false, background = false } = {}) {
 
 function buildParams({ includePage = false, includeOperator = true } = {}) {
   const params = new URLSearchParams();
+  params.set("report_version", state.reportVersion);
   if (state.filters.dateFrom) params.set("date_from", state.filters.dateFrom);
   if (state.filters.dateTo) params.set("date_to", state.filters.dateTo);
   if (includeOperator && state.filters.operatorExtension) {
@@ -421,9 +426,9 @@ function renderSummary() {
   setText("metricAttention", compatible ? summary.attention_calls : "—");
   setText("qualityCount", plural(total, REPORTS));
   for (const [key, suffix, description] of [
-    ["positive", "Good", "позитивный фон"],
-    ["neutral", "Neutral", "нейтральный фон"],
-    ["negative", "Bad", "негативный фон"],
+    ["positive", "Good", state.reportVersion === "legacy" ? "клиент доволен" : "позитивный фон"],
+    ["neutral", "Neutral", state.reportVersion === "legacy" ? "нейтральная оценка" : "нейтральный фон"],
+    ["negative", "Bad", state.reportVersion === "legacy" ? "клиент недоволен" : "негативный фон"],
     ["unknown", "Unknown", "не определено"],
   ]) {
     setText(`count${suffix}`, compatible ? satisfaction[key] : "—");
@@ -565,7 +570,7 @@ async function openReport(callId) {
   state.selectedCallId = callId;
   nodes.reportContent.innerHTML = '<div class="empty">Загрузка отчёта…</div>';
   nodes.dialog.showModal();
-  await loadReportVersion("current", { initial: true });
+  await loadReportVersion(state.reportVersion, { initial: true });
 }
 
 function renderReportVersionStatus(message) {
@@ -614,10 +619,11 @@ async function loadReportVersion(version, { initial = false } = {}) {
   try {
     const report = version === "legacy" && reportView.embeddedLegacy
       ? reportView.embeddedLegacy
-      : await requestJson(`/api/calls/${encodeURIComponent(callId)}/report${initial ? "" : `?version=${version}`}`, controller.signal);
+      : await requestJson(`/api/calls/${encodeURIComponent(callId)}/report${initial && version === "current" ? "" : `?version=${version}`}`, controller.signal);
     if (!relevant()) return;
     if (!report || typeof report !== "object" || Array.isArray(report)) throw new Error("Не удалось прочитать отчёт.");
-    if (report.report_versions?.active && report.report_versions.active !== version) throw new Error("Сервер вернул другую версию отчёта. Повторите попытку.");
+    const activeVersion = report.report_versions?.active_version || report.report_versions?.active;
+    if (activeVersion && activeVersion !== version) throw new Error("Сервер вернул другую версию отчёта. Повторите попытку.");
     if (initial) {
       reportView.hasLegacy = report.report_versions?.has_legacy === true;
       reportView.metadata = report.report_versions || null;
@@ -709,8 +715,8 @@ function renderKeyPoints(points) {
 }
 
 function renderHistoricalAssessments(satisfactionTone, resolution) {
-  return `<section class="outcome-grid" aria-label="Результат и эмоциональная оценка">
-    ${legacyOutcome("Эмоция клиента", labels[satisfactionTone] || "Не определено", satisfactionTone)}
+  return `<section class="outcome-grid" aria-label="Результат и оценка клиента">
+    ${legacyOutcome("Оценка клиента", legacyAssessmentLabels[satisfactionTone] || "Не определено", satisfactionTone)}
     ${legacyOutcome("Вопрос решён", labels[resolution] || "Не определено", `resolution ${resolution}`)}
   </section>`;
 }
@@ -922,7 +928,7 @@ function renderCallAssessment(call) {
     return '<span class="pill unknown">Прежняя оценка</span>';
   }
   const value = emotionalValue(call.satisfaction);
-  return `<span class="pill ${value}">${labels[value]}</span>`;
+  return `<span class="pill ${value}">${(state.reportVersion === "legacy" ? legacyAssessmentLabels : labels)[value]}</span>`;
 }
 
 function callerName(value) {
@@ -939,7 +945,7 @@ function resetReportView() {
   reportView.requestId++;
   nodes.reportContent.querySelector("audio")?.pause();
   state.selectedCallId = null;
-  Object.assign(reportView, { active: "current", metadata: null, hasLegacy: false, embeddedLegacy: null, audio: null, loaded: false, loading: false, controller: null });
+  Object.assign(reportView, { active: state.reportVersion, metadata: null, hasLegacy: false, embeddedLegacy: null, audio: null, loaded: false, loading: false, controller: null });
   nodes.reportContent.innerHTML = "";
   document.querySelector("#reportTitle").textContent = "Детали разговора";
   document.querySelector("#reportVersionStatus").classList.remove("is-error");
@@ -1037,6 +1043,16 @@ function escapeHtml(value) {
 }
 
 const access = createAccessUI({
+  registerSelect(control) {
+    const select = setupCustomSelect(control);
+    customSelects.push(select);
+    closeCustomSelect(select);
+    return () => {
+      closeCustomSelect(select);
+      const index = customSelects.indexOf(select);
+      if (index !== -1) customSelects.splice(index, 1);
+    };
+  },
   onNavigate() {
     navigation.close({ immediate: true, restoreFocus: false });
     datePickers.forEach((picker) => picker.close());

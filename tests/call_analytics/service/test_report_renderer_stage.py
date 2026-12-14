@@ -188,6 +188,44 @@ async def test_payload_pdf_hides_confidence_and_only_shows_positive_review_tag(
     assert texts.count("Требует проверки") == int(confidence < 0.60)
 
 
+async def test_reportlab_renderer_sets_mfc_voice_metadata_without_anonymous() -> None:
+    from tests.call_analytics.test_web import REPORT_PAYLOAD
+    from tests.fixtures.pdf_metadata import pdf_info_field
+
+    renderer = ReportLabReportRenderer()
+    payload_pdf = await renderer.render_payload(REPORT_PAYLOAD)
+    assert b"anonymous" not in payload_pdf
+    assert b"unspecified" not in payload_pdf
+    assert pdf_info_field(payload_pdf, "Title") == "МФЦ Голос"
+    assert pdf_info_field(payload_pdf, "Author") == "МФЦ Голос"
+    assert pdf_info_field(payload_pdf, "Creator") == "МФЦ Голос"
+    assert pdf_info_field(payload_pdf, "Subject") == "Отчёт по звонку: cdr:group-001"
+
+    nameless = deepcopy(REPORT_PAYLOAD)
+    nameless["call"] = {}
+    nameless_pdf = await renderer.render_payload(nameless)
+    assert pdf_info_field(nameless_pdf, "Title") == "МФЦ Голос"
+    assert pdf_info_field(nameless_pdf, "Subject") == "Отчёт по звонку"
+
+    stage_pdf = await renderer.render(
+        CallReport(
+            recording_id=RID,
+            summary="Вопрос решён.",
+            key_points=(),
+            generated_at=NOW,
+        ),
+        Transcript(recording_id=RID, language="ru", segments=(), full_text=""),
+        DiarizedTranscript(recording_id=RID, segments=()),
+        EmotionAnalysis(recording_id=RID, segments=()),
+    )
+    assert b"anonymous" not in stage_pdf
+    assert b"unspecified" not in stage_pdf
+    assert pdf_info_field(stage_pdf, "Title") == "МФЦ Голос"
+    assert pdf_info_field(stage_pdf, "Author") == "МФЦ Голос"
+    assert pdf_info_field(stage_pdf, "Creator") == "МФЦ Голос"
+    assert pdf_info_field(stage_pdf, "Subject") == "Отчёт по звонку: report-pdf"
+
+
 class FakeReportRenderer(ReportRenderer):
     async def render(
         self,

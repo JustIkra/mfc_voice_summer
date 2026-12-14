@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from sqlite3 import ProgrammingError
@@ -125,6 +126,173 @@ def _insert_call(
             "INSERT INTO report_payloads VALUES(?,'zlib',?)",
             (call_id, compress_payload(payload)),
         )
+
+
+def _insert_legacy(
+    database: SqliteDatabase,
+    call_id: str = "cdr:1",
+    *,
+    tone: str = "satisfied",
+    resolved: str = "no",
+    schema_version: int = 1,
+) -> None:
+    payload = {
+        "schema_version": schema_version,
+        "call": {"id": call_id},
+        "caller": {"name": "Старое имя"},
+        "analysis": {
+            "summary": "Старая тема",
+            "client_satisfaction": {"value": tone, "confidence": 0.4, "score_1_5": 5},
+            "question_resolved": {"value": resolved, "confidence": 0.9},
+        },
+    }
+    with database.connect() as connection:
+        connection.execute(
+            "INSERT INTO report_history VALUES(?,?,?,'zlib',?,NULL)",
+            (call_id, schema_version, DATE_FROM.isoformat(), compress_payload(payload)),
+        )
+
+
+def _legacy_filters(**kwargs) -> DashboardFilter:
+    return DashboardFilter(DATE_FROM, DATE_TO, report_version="legacy", **kwargs)
+
+
+async def test_legacy_dataset_uses_old_assessments_text_and_confidence(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    database = SqliteDatabase(tmp_path / "calls.sqlite3")
+    _insert_legacy(database)
+    _insert_legacy(database, "cdr:2", schema_version=2)
+    with database.connect() as connection:
+        before = [tuple(row) for row in connection.execute("SELECT * FROM report_history")]
+        current_before = [tuple(row) for row in connection.execute("SELECT * FROM reports")]
+    filters = _legacy_filters()
+
+    summary, operators, page = await asyncio.gather(
+        repository.summary(filters),
+        repository.operators(filters),
+        repository.list_calls(CallPageRequest(filters)),
+    )
+
+    assert summary.total_calls == page.total_items == 1
+    assert summary.satisfaction == {"positive": 1, "neutral": 0, "negative": 0, "unknown": 0}
+    assert summary.resolution == {"yes": 0, "partial": 0, "no": 1, "unknown": 0}
+    assert summary.resolved_calls == summary.attention_calls == 0
+    assert summary.needs_review_calls == 1
+    assert summary.average_duration_seconds == 120.0
+    assert [(item.id, item.positive_percent, item.resolved_percent) for item in operators] == [
+        (14, 100, 0)
+    ]
+    assert page.items[0].call_id == "cdr:1"
+    assert page.items[0].summary == "Старая тема"
+    assert page.items[0].caller_name == "Старое имя"
+    assert page.items[0].emotional_confidence == page.items[0].overall_confidence == 0.4
+    assert page.items[0].resolution_confidence == 0.9
+    assert page.items[0].needs_review is True
+    assert (await repository.summary(DashboardFilter(DATE_FROM, DATE_TO))).total_calls == 2
+    with database.connect() as connection:
+        assert [tuple(row) for row in connection.execute("SELECT * FROM report_history")] == before
+        assert [tuple(row) for row in connection.execute("SELECT * FROM reports")] == current_before
+
+
+@pytest.mark.parametrize(
+    ("tone", "expected"),
+    [
+        ("satisfied", "positive"),
+        ("neutral", "neutral"),
+        ("dissatisfied", "negative"),
+        ("unknown", "unknown"),
+    ],
+)
+async def test_legacy_categories_do_not_derive_emotion_from_score(
+    tmp_path: Path, tone: str, expected: str
+) -> None:
+    repository = _repository(tmp_path)
+    _insert_legacy(SqliteDatabase(tmp_path / "calls.sqlite3"), tone=tone)
+    summary = await repository.summary(_legacy_filters())
+    assert summary.satisfaction[expected] == 1
+    assert sum(summary.satisfaction.values()) == 1
+    assert summary.attention_calls == int(expected == "negative")
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "count"),
+    [
+        ({"satisfaction": "positive", "question_resolved": "no", "query": "Старая"}, 1),
+        ({"satisfaction": "negative"}, 0),
+        ({"question_resolved": "yes"}, 0),
+        ({"query": "Статус заявления"}, 0),
+        ({"query": "Старое имя"}, 1),
+        ({"operator_extension": "11195"}, 0),
+        ({"needs_review": True}, 1),
+        ({"needs_review": False}, 0),
+    ],
+)
+async def test_legacy_filters_keep_summary_operators_and_journal_consistent(
+    tmp_path: Path, kwargs: dict, count: int
+) -> None:
+    repository = _repository(tmp_path)
+    _insert_legacy(SqliteDatabase(tmp_path / "calls.sqlite3"))
+    filters = _legacy_filters(**kwargs)
+    summary = await repository.summary(filters)
+    operators = await repository.operators(filters)
+    page = await repository.list_calls(CallPageRequest(filters))
+    assert (
+        summary.total_calls
+        == page.total_items
+        == sum(item.total_calls for item in operators)
+        == count
+    )
+
+
+async def test_legacy_index_observes_later_history_without_duplicates(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    database = SqliteDatabase(tmp_path / "calls.sqlite3")
+    assert (await repository.summary(_legacy_filters())).total_calls == 0
+    _insert_legacy(database)
+    assert (await repository.summary(_legacy_filters())).total_calls == 1
+    _insert_legacy(database, "cdr:2", tone="dissatisfied", resolved="yes")
+    assert (await repository.summary(_legacy_filters())).total_calls == 2
+    assert (await repository.summary(_legacy_filters())).total_calls == 2
+
+
+async def test_legacy_date_sort_and_pagination_use_the_selected_history(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    database = SqliteDatabase(tmp_path / "calls.sqlite3")
+    _insert_legacy(database)
+    _insert_legacy(database, "cdr:2")
+    first = await repository.list_calls(
+        CallPageRequest(_legacy_filters(), page_size=1, sort="desc")
+    )
+    second = await repository.list_calls(
+        CallPageRequest(_legacy_filters(), page=2, page_size=1, sort="desc")
+    )
+    assert first.total_items == second.total_items == 2
+    assert [item.call_id for item in first.items] == ["cdr:2"]
+    assert [item.call_id for item in second.items] == ["cdr:1"]
+    filters = DashboardFilter(datetime(2026, 8, 21, tzinfo=MSK), DATE_TO, report_version="legacy")
+    assert (await repository.summary(filters)).total_calls == 1
+    assert [item.id for item in await repository.operators(filters)] == [15]
+    page = await repository.list_calls(CallPageRequest(filters))
+    assert [item.call_id for item in page.items] == ["cdr:2"]
+
+
+async def test_legacy_report_stays_visible_when_current_processing_failed(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    database = SqliteDatabase(tmp_path / "calls.sqlite3")
+    _insert_legacy(database)
+    with database.connect() as connection:
+        connection.execute("UPDATE calls SET status='failed' WHERE call_id='cdr:1'")
+    assert (await repository.summary(_legacy_filters())).total_calls == 1
+
+
+async def test_invalid_legacy_codec_does_not_fall_back_to_current(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    database = SqliteDatabase(tmp_path / "calls.sqlite3")
+    _insert_legacy(database)
+    with database.connect() as connection:
+        connection.execute("UPDATE report_history SET payload_codec='unsupported'")
+    with pytest.raises(ValueError, match="historical report codec"):
+        await repository.summary(_legacy_filters())
 
 
 async def test_summary_and_operator_rows_exclude_failed_calls(tmp_path: Path) -> None:

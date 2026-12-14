@@ -1,4 +1,4 @@
-export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
+export function createAccessUI({ onUnlock, onLock, registerSelect, onNavigate = () => {} }) {
   const el = (id) => document.querySelector(`#${id}`);
   let session = null;
   let view = "checking";
@@ -15,9 +15,10 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
   let mutationBusy = false;
   let logoutBusy = false;
   let profileBusy = false;
+  let disposeRoleSelect = null;
 
   const fullViews = ["dashboard", "profile", "users"];
-  const ageWarning = () => session?.password_warning === true || session?.user?.password_expired === true || session?.user?.password_warning === true;
+  const expiredPassword = () => session?.password_change_reason === "expired";
   const passwordDate = (user) => user?.password_changed_at && Number.isFinite(new Date(user.password_changed_at).getTime())
     ? new Intl.DateTimeFormat("ru-RU", { timeZone: "Europe/Moscow" }).format(new Date(user.password_changed_at)) : "Ещё не менялся";
 
@@ -37,14 +38,16 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
     el("syncStatus").hidden = view !== "dashboard";
     el("navUsers").hidden = !full || session?.role !== "admin";
     el("navProfile").hidden = !full;
-    el("passwordAgeNotice").hidden = !full || view === "profile" || !ageWarning();
-    el("profilePasswordWarning").hidden = !full || !ageWarning();
+    el("currentPasswordField").hidden = view !== "change" || !expiredPassword();
+    el("currentPassword").required = view === "change" && expiredPassword();
     el("sessionUsername").textContent = session?.user?.username || "";
     el("sessionRole").textContent = session?.role === "admin" ? "Администратор" : "Пользователь";
     el("navCalls").setAttribute("aria-current", view === "dashboard" ? "page" : "false");
     el("navUsers").setAttribute("aria-current", view === "users" ? "page" : "false");
     el("navProfile").setAttribute("aria-current", view === "profile" ? "page" : "false");
-    el("passwordExplanation").textContent = "Временный пароль действует только до первой смены.";
+    el("passwordExplanation").textContent = expiredPassword()
+      ? "Прошло 60 дней с последней смены пароля. Чтобы продолжить работу, создайте новый пароль."
+      : "Временный пароль действует только до первой смены.";
     if (full) {
       el("profileUsername").textContent = session.user.username;
       el("profileRole").textContent = session.role === "admin" ? "Администратор" : "Пользователь";
@@ -53,6 +56,8 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
   }
 
   function clearCredentials() {
+    disposeRoleSelect?.();
+    disposeRoleSelect = null;
     issued = null;
     returnEdit = null;
     selected = null;
@@ -62,7 +67,7 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
   }
 
   function clearPasswords() {
-    for (const id of ["loginPassword", "newPassword", "confirmPassword", "profileCurrentPassword", "profileNewPassword", "profileConfirmPassword"]) {
+    for (const id of ["loginPassword", "currentPassword", "newPassword", "confirmPassword", "profileCurrentPassword", "profileNewPassword", "profileConfirmPassword"]) {
       el(id).value = "";
       el(id).type = "password";
     }
@@ -101,7 +106,7 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
     }
     render();
     if (changed && next === "login") el("loginUsername").focus();
-    if (changed && next === "change") el("newPassword").focus();
+    if (changed && next === "change") el(expiredPassword() ? "currentPassword" : "newPassword").focus();
     if (changed && next === "changed") el("continueToCalls").focus();
     if (changed && next === "profile") el("profileTitle").focus();
   }
@@ -109,6 +114,7 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
   function expire(message = "Сессия завершена. Войдите снова.") {
     version++;
     session = null;
+    el("loginRemember").checked = false;
     clearPasswords();
     setView("login");
     el("loginError").textContent = message;
@@ -315,7 +321,7 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
     el("loginSubmit").textContent = "Входим…";
     el("loginError").textContent = "";
     try {
-      const payload = await request("login", { method: "POST", body: { username: el("loginUsername").value, password: el("loginPassword").value } });
+      const payload = await request("login", { method: "POST", body: { username: el("loginUsername").value, password: el("loginPassword").value, remember_me: el("loginRemember").checked === true } });
       if (ticket === version) { clearPasswords(); accept(payload); }
     } catch (error) {
       if (ticket === version) { el("loginPassword").value = ""; el("loginError").textContent = error.message; }
@@ -329,8 +335,15 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
   el("passwordForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     if (changeBusy) return;
+    el("currentPasswordError").textContent = "";
     el("newPasswordError").textContent = "";
     el("confirmPasswordError").textContent = "";
+    const current = el("currentPassword").value;
+    if (expiredPassword() && !current) {
+      el("currentPasswordError").textContent = "Введите текущий пароль";
+      el("currentPassword").focus();
+      return;
+    }
     const password = el("newPassword").value;
     const confirmation = el("confirmPassword").value;
     updateRules();
@@ -344,10 +357,14 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
     el("passwordSubmit").disabled = true;
     el("passwordSubmit").textContent = "Сохраняем…";
     try {
-      const payload = await request("change-password", { method: "POST", body: { new_password: password, confirm_password: confirmation } });
+      const body = { new_password: password, confirm_password: confirmation, ...(expiredPassword() ? { current_password: current } : {}) };
+      const payload = await request("change-password", { method: "POST", body });
       if (ticket === version) { clearPasswords(); accept(payload, { afterChange: true }); }
     } catch (error) {
-      if (ticket === version) await handleError(error, error.code === "passwords_mismatch" ? el("confirmPasswordError") : el("newPasswordError"));
+      if (ticket === version) {
+        if (["current_password_required", "current_password_invalid"].includes(error.code)) el("currentPasswordError").textContent = error.message;
+        else await handleError(error, error.code === "passwords_mismatch" ? el("confirmPasswordError") : el("newPasswordError"));
+      }
     } finally {
       changeBusy = false;
       el("passwordSubmit").disabled = false;
@@ -445,7 +462,9 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
     el("userActionSubmit").classList.toggle("primary", action !== "delete");
     el("cancelUserAction").hidden = false;
     if (action === "create") {
-      el("userActionFields").innerHTML = '<p>Укажите логин. Имя и фамилию можно добавить сейчас или позже. Временный пароль будет создан автоматически.</p><label class="access-field">Логин<input id="createUsername" name="username" autocomplete="off" minlength="3" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,63}" required aria-describedby="createUsernameHelp userActionError" /></label><p class="field-help" id="createUsernameHelp">3–64 латинских символа: буквы, цифры, точка, дефис или подчёркивание.</p>' + nameFields("create");
+      el("userActionFields").innerHTML = '<p>Укажите логин. Имя и фамилию можно добавить сейчас или позже. Временный пароль будет создан автоматически.</p><label class="access-field">Логин<input id="createUsername" name="username" autocomplete="off" minlength="3" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,63}" required aria-describedby="createUsernameHelp userActionError" /></label><p class="field-help" id="createUsernameHelp">3–64 латинских символа: буквы, цифры, точка, дефис или подчёркивание.</p>' + '<div class="access-field"><span id="createRoleLabel">Роль</span><div class="custom-select" id="createRoleControl" data-custom-select><input id="createRole" type="hidden" name="role" value="user" /><button class="custom-select-trigger" id="createRoleTrigger" type="button" aria-labelledby="createRoleLabel createRoleValue" aria-controls="createRoleMenu" aria-haspopup="listbox" aria-expanded="false"><span id="createRoleValue">Пользователь</span><span class="custom-select-chevron" aria-hidden="true"></span></button><div class="custom-select-menu" id="createRoleMenu" role="listbox" aria-labelledby="createRoleLabel" hidden><button id="createRoleUser" type="button" role="option" data-select-value="user" aria-selected="true">Пользователь</button><button id="createRoleAdmin" type="button" role="option" data-select-value="admin" aria-selected="false">Администратор</button></div></div></div>' + nameFields("create");
+      el("createRole").value = "user";
+      disposeRoleSelect = registerSelect(el("createRoleControl"));
       el("createFirstName").value = "";
       el("createLastName").value = "";
     } else if (action === "edit") {
@@ -492,6 +511,8 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
   }
 
   function showCredentials(result, reset) {
+    disposeRoleSelect?.();
+    disposeRoleSelect = null;
     if (!result?.user?.username || typeof result.temporary_password !== "string") throw new Error("Не удалось получить временный пароль. Повторите сброс пароля.");
     issued = { username: result.user.username, password: result.temporary_password };
     dialogMode = "credentials";
@@ -521,7 +542,7 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
     el("userActionError").textContent = "";
     try {
       const result = action === "create"
-        ? await request("users", { method: "POST", body: { username: el("createUsername").value, first_name: el("createFirstName").value.trim(), last_name: el("createLastName").value.trim() } })
+        ? await request("users", { method: "POST", body: { username: el("createUsername").value, role: el("createRole").value, first_name: el("createFirstName").value.trim(), last_name: el("createLastName").value.trim() } })
         : action === "edit" ? await request(`users/${encodeURIComponent(selected.id)}`, { method: "PATCH", body: { first_name: el("editFirstName").value.trim(), last_name: el("editLastName").value.trim() } })
         : await request(`users/${encodeURIComponent(selected.id)}${action === "delete" ? "" : `/${action}`}`, { method: action === "delete" ? "DELETE" : "POST" });
       if (ticket !== version || view !== "users") return;
@@ -584,7 +605,6 @@ export function createAccessUI({ onUnlock, onLock, onNavigate = () => {} }) {
 
   el("navCalls").addEventListener("click", showDashboard);
   el("navProfile").addEventListener("click", showProfile);
-  el("openPasswordProfile").addEventListener("click", showProfile);
   el("navUsers").addEventListener("click", showUsers);
   el("logout").addEventListener("click", logout);
   el("changeLogout").addEventListener("click", logout);

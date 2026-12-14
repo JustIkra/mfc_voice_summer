@@ -23,12 +23,23 @@ export function dashboard({ eventSource = true, sessionState = { authenticated:t
     if (!elements.has(id)) elements.set(id, {
       value: id === "#sortSelect" ? "asc" : "",
       innerHTML: "", textContent: "", hidden: false, title: "",
-      listeners: {}, dataset: {}, attributes: {}, open: false, type: "password",
+      listeners: {}, dataset: id === "#createRoleAdmin" ? { selectValue: "admin" } : id === "#createRoleUser" ? { selectValue: "user" } : {}, attributes: {}, open: false, type: "password",
       classList: { toggle() {}, add() {}, remove() {} },
       setAttribute(name, value) { this.attributes[name] = value; }, removeAttribute(name) { delete this.attributes[name]; if(name === "href") delete this.href; }, focus() { document.activeElement = this; }, reset() {}, contains() { return false; },
-      querySelector() { return null; }, showModal() { this.open = true; }, close() { this.open = false; },
+      querySelector(selector) {
+        if (id !== "#createRoleControl") return null;
+        return element({ 'input[type="hidden"]': "#createRole", "[aria-haspopup=\'listbox\']": "#createRoleTrigger", "[role=\'listbox\']": "#createRoleMenu", ".custom-select-trigger > span:first-child": "#createRoleValue" }[selector]);
+      }, showModal() { this.open = true; }, close() { this.open = false; },
       addEventListener(type, listener) { const prior=this.listeners[type]; this.listeners[type]=prior ? (...args)=>Promise.all([prior(...args),listener(...args)]) : listener; },
-      querySelectorAll() { return []; },
+      querySelectorAll() {
+        if (id !== "#createRoleMenu") return [];
+        return [["User", "user", "Пользователь"], ["Admin", "admin", "Администратор"]].map(([name, value, label]) => {
+          const option = element(`#createRole${name}`);
+          option.dataset.selectValue = value;
+          option.textContent = label;
+          return option;
+        });
+      },
     });
     return elements.get(id);
   }
@@ -69,7 +80,10 @@ export function dashboard({ eventSource = true, sessionState = { authenticated:t
         total_items: count, items: [{ call_id: `call-${count}`, operator_name: "Оператор", started_at: "2026-10-30T12:00:00+03:00", summary: "Готово" }],
       };
       else if (url.startsWith("/api/operators?")) payload = [];
-      else if (url.startsWith("/api/dashboard/summary?")) payload = { total_calls: count, satisfaction: {} };
+      else if (url.startsWith("/api/dashboard/summary?")) {
+        payload = { total_calls: count, satisfaction: {} };
+        if (new URLSearchParams(url.split("?")[1]).get("report_version") === "legacy") payload.report_version = "legacy";
+      }
       else if (url === "/api/sync/status") payload = { status: "never" };
       return { ok: true, json: async () => payload };
     },

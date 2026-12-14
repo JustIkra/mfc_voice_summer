@@ -79,7 +79,20 @@ def test_dashboard_keeps_four_summary_cards_and_review_filter() -> None:
         assert label in review
 
 
-def test_profile_has_both_cards_and_only_temporary_password_copy_blocks_access() -> None:
+def test_brand_and_login_match_the_deployed_product() -> None:
+    html = _read("index.html")
+    assert "<title>МФЦ Голос</title>" in html
+    assert '<meta name="application-name" content="МФЦ Голос"' in html
+    assert '<meta name="apple-mobile-web-app-title" content="МФЦ Голос"' in html
+    assert '<div class="brand-copy"><strong>МФЦ Голос</strong>' in html
+    assert '<title id="title">МФЦ Голос</title>' in _read("assets/brand/logo-horizontal.svg")
+    login = html.split('id="loginForm"', 1)[1].split("</form>", 1)[0]
+    assert 'id="loginRemember" type="checkbox"' in login
+    assert "Запомнить меня" in login
+    assert "Статистика по старым отчётам" not in html
+
+
+def test_profile_keeps_both_cards_and_requires_password_rotation() -> None:
     html = _read("index.html")
     script = _read("assets/access.js")
     for element_id in (
@@ -95,8 +108,8 @@ def test_profile_has_both_cards_and_only_temporary_password_copy_blocks_access()
         "profileCurrentPassword",
         "profileNewPassword",
         "profileConfirmPassword",
-        "passwordAgeNotice",
-        "profilePasswordWarning",
+        "currentPasswordField",
+        "currentPassword",
     ):
         assert f'id="{element_id}"' in html
     assert "Отличается от текущего" in html
@@ -106,13 +119,9 @@ def test_profile_has_both_cards_and_only_temporary_password_copy_blocks_access()
     for removed in ("любое время", "Ограничений на частоту смены нет", "не ограничение доступа"):
         assert removed not in html
         assert removed not in script
-    warning = html.split('id="profilePasswordWarning"', 1)[1].split("</p>", 1)[0]
-    assert "в профиле" not in warning
-    assert html.index('id="profilePasswordWarning"') < html.index('class="profile-grid"')
-    assert html.index('id="passwordAgeNotice"') < html.index("</header>")
-    assert "Следующая смена потребуется" not in html
-    assert "Срок действия пароля истёк" not in script
-    assert "Пароль нужно менять каждые 60 дней" not in script
+    assert 'id="passwordAgeNotice"' not in html
+    assert 'id="profilePasswordWarning"' not in html
+    assert "Пароль необходимо менять каждые 60 дней." in html
 
 
 def test_admin_actions_are_compact_and_journal_fits_desktop_container() -> None:

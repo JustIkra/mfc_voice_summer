@@ -229,4 +229,4 @@ async def test_timeout_recovers_selected_new_job_not_displaced_old_receipt():
     messages = [await queue.get(), await queue.get()]
     assert {message.recording_id.value for message in messages if message} == {"oct-old", "nov-new"}
     assert queue.rejected == (("oct-old", False),)
-    assert workspace.cleared == []
+    assert workspace.cleared == [RecordingId("nov-new")]

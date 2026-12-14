@@ -37,8 +37,8 @@ class AuthDatabase:
         with self.connect() as c:
             c.execute("BEGIN IMMEDIATE")
             version = c.execute("PRAGMA user_version").fetchone()[0]
-            if version > 2:
-                raise ValueError("Auth database version is newer than supported version 2")
+            if version > 3:
+                raise ValueError("Auth database version is newer than supported version 3")
             if version == 0:
                 for statement in (
                     """CREATE TABLE users(
@@ -63,6 +63,9 @@ class AuthDatabase:
                 c.execute("ALTER TABLE users ADD COLUMN first_name TEXT")
                 c.execute("ALTER TABLE users ADD COLUMN last_name TEXT")
                 c.execute("PRAGMA user_version=2")
+            if version < 3:
+                c.execute("DROP INDEX IF EXISTS users_single_admin")
+                c.execute("PRAGMA user_version=3")
             c.commit()
 
     @contextmanager

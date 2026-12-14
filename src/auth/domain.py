@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 PASSWORD_MAX_AGE_DAYS = 60
+REMEMBERED_SESSION_LIFETIME = timedelta(days=30)
 Role = Literal["admin", "user"]
 
 
@@ -36,6 +37,8 @@ class User:
     def change_reason(self, now: datetime) -> str | None:
         if self.must_change_password:
             return "first_login"
+        if self.expired(now):
+            return "expired"
         return None
 
     def public(self, now: datetime) -> dict[str, object]:
@@ -57,8 +60,8 @@ class User:
             "role": self.role,
             "status": status,
             "is_blocked": self.is_blocked,
-            "must_change_password": self.must_change_password,
-            "password_change_required": self.must_change_password,
+            "must_change_password": self.change_reason(now) is not None,
+            "password_change_required": self.change_reason(now) is not None,
             "password_expired": self.expired(now),
             "password_warning": self.expired(now),
             "password_age_days": max(0, (now - self.password_changed_at).days)
@@ -80,11 +83,16 @@ class Session:
     expires_at: datetime
     revoked_at: datetime | None = None
 
+    @property
+    def remember_me(self) -> bool:
+        return self.expires_at - self.created_at == REMEMBERED_SESSION_LIFETIME
+
 
 @dataclass(frozen=True)
 class AuthSession:
     token: str = field(repr=False)
     payload: dict[str, object] = field(repr=False)
+    cookie_max_age: int | None = None
 
 
 @dataclass(frozen=True)

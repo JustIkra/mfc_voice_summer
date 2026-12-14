@@ -144,15 +144,33 @@ def _speaker_label(speaker: str | None, report: CallReport) -> str:
     return f"роль не определена / {speaker}"
 
 
+PDF_DOCUMENT_TITLE = "МФЦ Голос"
+
 __all__ = [
+    "PDF_DOCUMENT_TITLE",
+    "find_report_font",
     "format_confidence",
     "localize_question_resolution",
     "localize_satisfaction",
+    "pdf_document_metadata",
+    "render_legacy_report_pdf",
     "report_summary_rows",
     "report_to_public_json",
     "transcript_rows",
     "voice_source_rows",
 ]
+
+
+def pdf_document_metadata(call_id: str | None = None, *, legacy: bool = False) -> dict[str, str]:
+    prefix = "Исходный отчёт по звонку" if legacy else "Отчёт по звонку"
+    cleaned_id = (call_id or "").strip()
+    subject = f"{prefix}: {cleaned_id}" if cleaned_id else prefix
+    return {
+        "title": PDF_DOCUMENT_TITLE,
+        "author": PDF_DOCUMENT_TITLE,
+        "creator": PDF_DOCUMENT_TITLE,
+        "subject": subject,
+    }
 
 
 def find_report_font() -> str | None:
@@ -213,6 +231,12 @@ def render_legacy_report_pdf(payload: dict[str, object]) -> bytes:
             story.append(Paragraph(text, style))
 
     append(payload)
+    call = payload.get("call")
+    call_id = (
+        str(call.get("id") or "")
+        if isinstance(call, Mapping)
+        else str(payload.get("recording_id") or "")
+    )
     output = BytesIO()
-    SimpleDocTemplate(output).build(story)
+    SimpleDocTemplate(output, **pdf_document_metadata(call_id, legacy=True)).build(story)
     return output.getvalue()

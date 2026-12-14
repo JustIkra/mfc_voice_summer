@@ -6,7 +6,12 @@ from io import BytesIO
 from math import isfinite
 from typing import Any, cast
 
-from call_analytics.report_view import find_report_font, report_summary_rows, transcript_rows
+from call_analytics.report_view import (
+    find_report_font,
+    pdf_document_metadata,
+    report_summary_rows,
+    transcript_rows,
+)
 from call_analytics.service.ports import ReportRenderer, ReportRendererError
 from domain import (
     CallReport,
@@ -77,6 +82,7 @@ class ReportLabReportRenderer(ReportRenderer):
             leftMargin=36,
             topMargin=36,
             bottomMargin=36,
+            **pdf_document_metadata(report.recording_id.value),
         )
         story: list[Any] = [
             self._paragraph(Paragraph, f"Отчёт по звонку: {report.recording_id.value}.wav", title),
@@ -182,6 +188,7 @@ class ReportLabReportRenderer(ReportRenderer):
             leftMargin=36,
             topMargin=36,
             bottomMargin=36,
+            **pdf_document_metadata(str(call.get("id") or "")),
         )
         story: list[Any] = [
             self._paragraph(Paragraph, f"Отчёт по звонку: {call.get('id', '')}", title),

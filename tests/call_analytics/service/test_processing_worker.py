@@ -173,7 +173,7 @@ async def test_worker_clears_workspace_when_pipeline_raises_unexpected_error() -
     assert workspace.cleared == [RID]
 
 
-async def test_worker_requeues_timed_out_processing_without_clearing_audio() -> None:
+async def test_worker_clears_audio_before_requeuing_timed_out_processing() -> None:
     queue = InMemoryProcessingQueue()
     jobs = InMemoryJobRepository()
     workspace = ClearingWorkspace()
@@ -197,7 +197,7 @@ async def test_worker_requeues_timed_out_processing_without_clearing_audio() -> 
     assert recovered.attempts[JobStage.TRANSCRIBE] == 1
     assert queue.rejected == ((RID.value, False),)
     assert message is not None and message.recording_id == RID
-    assert workspace.cleared == []
+    assert workspace.cleared == [RID]
 
 
 async def test_worker_recovers_running_jobs_left_by_restart() -> None:
@@ -215,9 +215,12 @@ async def test_worker_recovers_running_jobs_left_by_restart() -> None:
         artifacts=InMemoryArtifactStore(),
         clock=lambda: NOW,
     )
-    running = CallProcessingJob.create(RID.value, RID, NOW).start_stage(JobStage.TRANSCRIBE)
+    running = CallProcessingJob.create(
+        RID.value, RID, NOW, call_started_at=NOW - timedelta(days=31)
+    ).start_stage(JobStage.TRANSCRIBE)
     await jobs.save(running)
-    worker = ProcessingWorker(queue=queue, pipeline=pipeline, jobs=jobs)
+    workspace = ClearingWorkspace()
+    worker = ProcessingWorker(queue=queue, pipeline=pipeline, jobs=jobs, workspace=workspace)
 
     recovered_count = await worker.recover_interrupted_jobs()
 
@@ -228,9 +231,12 @@ async def test_worker_recovers_running_jobs_left_by_restart() -> None:
     assert job.status is JobStatus.PENDING
     assert message is not None
     assert message.recording_id == RID
+    assert message.started_at == NOW - timedelta(days=31)
+    assert job.attempts[JobStage.TRANSCRIBE] == 1
+    assert workspace.cleared == [RID]
 
 
-async def test_watchdog_requeues_stale_running_job_without_clearing_audio() -> None:
+async def test_watchdog_clears_audio_before_requeuing_stale_running_job() -> None:
     queue = InMemoryProcessingQueue()
     jobs = InMemoryJobRepository()
     workspace = ClearingWorkspace()
@@ -254,7 +260,7 @@ async def test_watchdog_requeues_stale_running_job_without_clearing_audio() -> N
     assert (requeued, exhausted) == (1, 0)
     assert recovered is not None and recovered.status is JobStatus.PENDING
     assert message is not None and message.recording_id == RID
-    assert workspace.cleared == []
+    assert workspace.cleared == [RID]
 
 
 async def test_watchdog_marks_job_failed_after_retry_limit() -> None:

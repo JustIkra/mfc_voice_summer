@@ -64,7 +64,7 @@ def test_login_cookies_csrf_and_no_password_material_in_list(auth_client) -> Non
     )
     assert (
         client.post(
-            "/api/auth/users", json={"username": "demo.admin", "role": "admin"}, headers=headers
+            "/api/auth/users", json={"username": "demo.admin", "role": "owner"}, headers=headers
         ).status_code
         == 422
     )
@@ -138,9 +138,9 @@ def test_admin_http_actions_and_60_day_session_status(auth_client) -> None:
     assert client.delete(f"/api/auth/users/{uid}", headers=headers).status_code == 204
     now[0] += timedelta(days=60)
     expired = login(client).json()
-    assert not expired["password_change_required"]
-    assert expired["password_warning"] and expired["password_change_reason"] is None
-    assert client.get("/api/auth/verify").status_code == 200
+    assert expired["password_change_required"]
+    assert expired["password_change_reason"] == "expired"
+    assert client.get("/api/auth/verify").status_code == 403
     for path in ("/api/auth/session", "/api/auth/me"):
         state = client.get(path).json()
         assert state["user"]["password_expired"] is True
@@ -150,10 +150,147 @@ def test_admin_http_actions_and_60_day_session_status(auth_client) -> None:
             "/api/auth/profile",
             json={"first_name": "Admin"},
             headers={"X-CSRF-Token": expired["csrf_token"]},
-        ).json()["password_warning"]
-        is True
+        ).status_code
+        == 403
     )
-    assert client.get("/api/auth/users").json()[0]["password_expired"] is True
+    assert client.get("/api/auth/users").status_code == 403
+
+
+@pytest.mark.parametrize("remember_me", [False, True])
+def test_login_retention_cookie_matches_server_and_rotation(auth_client, remember_me):
+    client, _, now = auth_client
+    response = client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": PASSWORD, "remember_me": remember_me},
+    )
+    assert response.status_code == 200
+    cookie = response.headers["set-cookie"]
+    assert "HttpOnly" in cookie and "Secure" in cookie and "SameSite=lax" in cookie
+    if remember_me:
+        assert "Max-Age=2592000" in cookie
+    else:
+        assert "Max-Age" not in cookie and "expires=" not in cookie.lower()
+    expected = now[0] + (timedelta(days=30) if remember_me else timedelta(hours=12))
+    assert datetime.fromisoformat(response.json()["session_expires_at"]) == expected
+    changed = client.post(
+        "/api/auth/change-password",
+        json={
+            "current_password": PASSWORD,
+            "new_password": "DifferentDummyPassword!42",
+            "confirm_password": "DifferentDummyPassword!42",
+        },
+        headers={"X-CSRF-Token": response.json()["csrf_token"]},
+    )
+    assert changed.status_code == 200
+    assert ("Max-Age=2592000" in changed.headers["set-cookie"]) is remember_me
+    assert datetime.fromisoformat(changed.json()["session_expires_at"]) == expected
+
+
+@pytest.mark.parametrize("value", ["true", 1, None, []])
+def test_remember_option_requires_a_boolean(auth_client, value):
+    client, _, _ = auth_client
+    assert (
+        client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": PASSWORD, "remember_me": value},
+        ).status_code
+        == 422
+    )
+
+
+def test_normal_login_replaces_remembered_cookie_without_persisting(auth_client):
+    client, _, _ = auth_client
+    assert (
+        client.post(
+            "/api/auth/login", json={"username": "admin", "password": PASSWORD, "remember_me": True}
+        ).status_code
+        == 200
+    )
+    response = login(client)
+    assert "Max-Age" not in response.headers["set-cookie"]
+    assert "expires=" not in response.headers["set-cookie"].lower()
+
+
+@pytest.mark.parametrize("current", [None, "IncorrectDummyPassword!42"])
+def test_expired_password_change_failure_keeps_partial_session(auth_client, current):
+    client, _, now = auth_client
+    now[0] += timedelta(days=60)
+    state = login(client).json()
+    response = client.post(
+        "/api/auth/change-password",
+        json={
+            "current_password": current,
+            "new_password": "DifferentDummyPassword!42",
+            "confirm_password": "DifferentDummyPassword!42",
+        },
+        headers={"X-CSRF-Token": state["csrf_token"]},
+    )
+    assert response.status_code == (422 if current is None else 401)
+    assert client.get("/api/auth/session").json()["password_change_reason"] == "expired"
+    assert client.get("/api/auth/verify").status_code == 403
+
+
+def test_http_additional_admin_role_and_no_user_escalation(auth_client):
+    client, _, _ = auth_client
+    state = login(client).json()
+    headers = {"X-CSRF-Token": state["csrf_token"]}
+    response = client.post(
+        "/api/auth/users", json={"username": "backup.admin", "role": "admin"}, headers=headers
+    )
+    assert response.status_code == 201
+    created = response.json()
+    assert created["user"]["role"] == "admin"
+    assert (
+        client.post(
+            "/api/auth/users", json={"username": "invalid.role", "role": "owner"}, headers=headers
+        ).status_code
+        == 422
+    )
+    assert (
+        client.patch("/api/auth/profile", json={"role": "admin"}, headers=headers).status_code
+        == 422
+    )
+    backup = login(client, "backup.admin", created["temporary_password"]).json()
+    assert (
+        client.post(
+            "/api/auth/users",
+            json={"username": "too.early", "role": "admin"},
+            headers={"X-CSRF-Token": backup["csrf_token"]},
+        ).status_code
+        == 403
+    )
+    changed = client.post(
+        "/api/auth/change-password",
+        json={
+            "new_password": "DummyBackupPassword!42",
+            "confirm_password": "DummyBackupPassword!42",
+        },
+        headers={"X-CSRF-Token": backup["csrf_token"]},
+    ).json()
+    assert client.get("/api/auth/users").status_code == 200
+    ordinary = client.post(
+        "/api/auth/users",
+        json={"username": "ordinary.user"},
+        headers={"X-CSRF-Token": changed["csrf_token"]},
+    ).json()
+    assert ordinary["user"]["role"] == "user"
+    partial = login(client, "ordinary.user", ordinary["temporary_password"]).json()
+    full = client.post(
+        "/api/auth/change-password",
+        json={
+            "new_password": "DummyOrdinaryPassword!42",
+            "confirm_password": "DummyOrdinaryPassword!42",
+        },
+        headers={"X-CSRF-Token": partial["csrf_token"]},
+    ).json()
+    assert (
+        client.post(
+            "/api/auth/users",
+            json={"username": "escalated.user", "role": "admin"},
+            headers={"X-CSRF-Token": full["csrf_token"]},
+        ).status_code
+        == 403
+    )
 
 
 def test_profiles_create_patch_permissions_and_validation(auth_client) -> None:
@@ -251,7 +388,7 @@ def test_permanent_password_can_change_early_and_resets_warning(auth_client) -> 
     client, _, now = auth_client
     now[0] += timedelta(days=61)
     state = login(client).json()
-    assert state["password_warning"] and not state["password_change_required"]
+    assert state["password_warning"] and state["password_change_required"]
     password = "DummyNewPassword!42"
     response = client.post(
         "/api/auth/change-password",

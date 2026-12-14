@@ -147,9 +147,7 @@ async def test_finalize_rolls_back_report_when_status_update_fails(tmp_path: Pat
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "memory"])
-async def test_reprocessing_overwrites_without_creating_history(
-    tmp_path: Path, backend: str
-) -> None:
+async def test_reprocessing_keeps_first_payload(tmp_path: Path, backend: str) -> None:
     from dataclasses import replace
 
     from call_analytics.infra.adapters.in_memory.repositories import InMemoryFinalReportRepository
@@ -180,8 +178,38 @@ async def test_reprocessing_overwrites_without_creating_history(
                 ),
             ),
         )
-    assert await reports.load_legacy_payload(RID) is None
+    legacy = await reports.load_legacy_payload(RID)
+    assert legacy is not None
+    assert legacy["analysis"]["summary"] == "Вопрос решён."
+    assert legacy["generated_at"] == NOW.isoformat()
     assert (await reports.load_payload(RID))["analysis"]["summary"] == "Новый 2"
+
+
+async def test_failed_job_save_does_not_publish_or_archive_an_in_memory_report(monkeypatch):
+    from dataclasses import replace
+
+    from call_analytics.infra.adapters.in_memory import (
+        InMemoryFinalReportRepository,
+        InMemoryJobRepository,
+    )
+
+    jobs = InMemoryJobRepository()
+    reports = InMemoryFinalReportRepository(jobs)
+    recording = _recording()
+    job = _completed_job(recording)
+    document = _document(recording)
+    await reports.finalize(job, document)
+    original = await reports.load_payload(RID)
+
+    async def reject_save(job: CallProcessingJob) -> None:
+        raise OSError("save failed")
+
+    monkeypatch.setattr(jobs, "save", reject_save)
+    replacement = replace(document, report=replace(document.report, summary="Не сохранять"))
+    with pytest.raises(OSError, match="save failed"):
+        await reports.finalize(job, replacement)
+    assert await reports.load_payload(RID) == original
+    assert await reports.load_legacy_payload(RID) is None
 
 
 @pytest.mark.parametrize("pdf", [None, b"%PDF-original"])
@@ -223,6 +251,7 @@ async def test_migration_archives_original_schema_one(tmp_path: Path, pdf: bytes
     assert await reports.load_pdf(RID, "legacy") == pdf
     await reports.finalize(_completed_job(_recording()), _document(_recording()))
     assert await reports.load_legacy_payload(RID) == original
+    assert await reports.load_pdf(RID, "legacy") == pdf
 
 
 async def test_failed_reprocessing_rolls_back_archive(tmp_path: Path) -> None:

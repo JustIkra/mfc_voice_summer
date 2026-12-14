@@ -30,6 +30,11 @@ class DashboardFilter:
     question_resolved: str | None = None
     query: str = ""
     needs_review: bool | None = None
+    report_version: str = "current"
+
+    def __post_init__(self) -> None:
+        if self.report_version not in {"current", "legacy"}:
+            raise ValueError("invalid dashboard report version")
 
 
 @dataclass(frozen=True, slots=True)

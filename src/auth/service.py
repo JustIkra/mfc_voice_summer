@@ -8,7 +8,16 @@ from contextlib import AbstractContextManager
 from dataclasses import replace
 from datetime import datetime, timedelta
 
-from auth.domain import AuthError, AuthSession, Credentials, Session, User, normalize_name
+from auth.domain import (
+    REMEMBERED_SESSION_LIFETIME,
+    AuthError,
+    AuthSession,
+    Credentials,
+    Role,
+    Session,
+    User,
+    normalize_name,
+)
 from auth.passwords import PasswordHasher, PasswordPolicy, normalize_username, temporary_password
 from auth.ports import AuthRepositories
 
@@ -79,7 +88,7 @@ class AuthService:
                 )
             )
 
-    def login(self, username: str, password: str) -> AuthSession:
+    def login(self, username: str, password: str, *, remember_me: bool = False) -> AuthSession:
         try:
             username = normalize_username(username)
         except AuthError:
@@ -110,7 +119,7 @@ class AuthService:
                     )
                 else:
                     repositories.attempts.clear(key)
-                    grant = self._create_session(repositories, user, now)
+                    grant = self._create_session(repositories, user, now, remember_me=remember_me)
         if error:
             raise error
         assert grant is not None
@@ -136,7 +145,7 @@ class AuthService:
             raise AuthError(422, "Пароли не совпадают", "passwords_mismatch")
         self.policy.validate(new_password)
         with self.transactions() as repositories:
-            user, _ = self._actor(repositories, token)
+            user, previous_session = self._actor(repositories, token)
             if not user.must_change_password and not current_password:
                 raise AuthError(422, "Введите текущий пароль", "current_password_required")
             if current_password is not None and not self.hasher.verify(
@@ -156,7 +165,9 @@ class AuthService:
             )
             repositories.users.save(user)
             repositories.sessions.revoke_user(user.id, now)
-            return self._create_session(repositories, user, now)
+            return self._create_session(
+                repositories, user, now, remember_me=previous_session.remember_me
+            )
 
     def list_users(self, token: str) -> list[dict[str, object]]:
         with self.transactions() as repositories:
@@ -170,7 +181,10 @@ class AuthService:
         *,
         first_name: str | None = None,
         last_name: str | None = None,
+        role: Role = "user",
     ) -> Credentials:
+        if role not in {"user", "admin"}:
+            raise AuthError(422, "Недопустимая роль", "invalid_role")
         username = normalize_username(username)
         with self.transactions() as repositories:
             self._actor(repositories, token, admin=True, full_access=True)
@@ -181,7 +195,7 @@ class AuthService:
             user = User(
                 secrets.token_urlsafe(12),
                 username,
-                "user",
+                role,
                 False,
                 True,
                 None,
@@ -295,10 +309,16 @@ class AuthService:
         return user, session
 
     def _create_session(
-        self, repositories: AuthRepositories, user: User, now: datetime
+        self,
+        repositories: AuthRepositories,
+        user: User,
+        now: datetime,
+        *,
+        remember_me: bool = False,
     ) -> AuthSession:
         token = secrets.token_urlsafe(32)
-        session = Session(token_hash(token), user.id, now, now + self.session_lifetime)
+        lifetime = REMEMBERED_SESSION_LIFETIME if remember_me else self.session_lifetime
+        session = Session(token_hash(token), user.id, now, now + lifetime)
         repositories.sessions.save(session)
         return self._grant(token, user, session)
 
@@ -321,4 +341,7 @@ class AuthService:
                 "session_expires_at": session.expires_at.isoformat(),
                 "csrf_token": csrf_token(token),
             },
+            cookie_max_age=max(0, int((session.expires_at - now).total_seconds()))
+            if session.remember_me
+            else None,
         )

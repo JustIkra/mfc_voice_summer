@@ -42,7 +42,7 @@ def test_local_auth_lifecycle_gates_proxy_without_forwarding_local_credentials(t
             "/api/auth/login", json={"username": "admin", "password": "DummyAdminPassword!42"}
         )
         assert login.status_code == 200
-        assert "Max-Age=3600" in login.headers["set-cookie"]
+        assert "Max-Age" not in login.headers["set-cookie"]
         assert client.get("/api/calls").status_code == 200
         csrf = {"X-CSRF-Token": login.json()["csrf_token"]}
         created = client.post(
@@ -100,9 +100,25 @@ def test_dev_profiles_password_warning_and_reset_share_auth_contract(tmp_path) -
         state = client.post(
             "/api/auth/login", json={"username": "admin", "password": "DummyAdminPassword!42"}
         ).json()
-        assert state["password_warning"] and not state["password_change_required"]
+        assert state["password_change_required"]
+        assert state["password_change_reason"] == "expired"
+        for path in ("/api/calls", "/api/dashboard/summary"):
+            assert client.get(path).status_code == 403
+        assert not forwarded
+        response = client.post(
+            "/api/auth/change-password",
+            json={
+                "current_password": "DummyAdminPassword!42",
+                "new_password": "DummyNewAdminPassword!42",
+                "confirm_password": "DummyNewAdminPassword!42",
+            },
+            headers={"X-CSRF-Token": state["csrf_token"]},
+        )
+        assert response.status_code == 200
+        state = response.json()
+        assert not state["password_change_required"]
         headers = {"X-CSRF-Token": state["csrf_token"]}
-        assert client.get("/api/auth/me").json()["user"]["password_expired"] is True
+        assert client.get("/api/auth/me").json()["user"]["password_expired"] is False
         assert (
             client.patch(
                 "/api/auth/profile", json={"first_name": " Админ "}, headers=headers

@@ -3,13 +3,15 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Качество звонков МФЦ</title>
+    <title>МФЦ Голос</title>
+    <meta name="application-name" content="МФЦ Голос" />
+    <meta name="apple-mobile-web-app-title" content="МФЦ Голос" />
     <link rel="icon" href="/assets/brand/favicon.ico" sizes="16x16 32x32 48x48" />
     <link rel="icon" href="/assets/brand/favicon.svg" type="image/svg+xml" sizes="any" />
     <link rel="apple-touch-icon" href="/assets/brand/apple-touch-icon.png" sizes="180x180" />
     <link rel="stylesheet" href="/assets/app.css?v=quote-first-20261212" />
-    <link rel="stylesheet" href="/assets/access.css?v=admin-review-20261107-1" />
-    <link rel="stylesheet" href="/assets/interactions.css?v=motion-20261106-1" />
+    <link rel="stylesheet" href="/assets/access.css?v=unified-v3-20261202-1" />
+    <link rel="stylesheet" href="/assets/interactions.css?v=unified-v3-20261202-1" />
   </head>
   <body>
     <main class="shell">
@@ -39,14 +41,11 @@
           </div>
           <div class="brand">
             <img class="brand-mark" src="/assets/brand/logo.svg" width="64" height="64" alt="" />
-            <div class="brand-copy"><strong>МФЦ</strong><span>Анализ звонков</span></div>
+            <div class="brand-copy"><strong>МФЦ Голос</strong><span>Анализ звонков</span></div>
           </div>
         </div>
         <div class="topbar-actions">
           <button class="system-state" id="syncStatus" type="button" hidden>Синхронизация не запускалась</button>
-          <aside class="password-age-notice" id="passwordAgeNotice" hidden aria-label="Напоминание о пароле">
-            <span class="pill">Паролю 60+ дней</span><button class="button ghost" id="openPasswordProfile" type="button">Перейти в профиль</button>
-          </aside>
         </div>
       </header>
 
@@ -57,12 +56,15 @@
           <p>Введите логин и пароль, которые выдал администратор.</p>
           <label class="access-field">Логин<input id="loginUsername" name="username" autocomplete="username" placeholder="Введите логин" maxlength="128" required /></label>
           <label class="access-field">Пароль<span class="password-input"><input id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Введите пароль" maxlength="1024" required /><button type="button" data-password-toggle="loginPassword" aria-pressed="false" aria-controls="loginPassword">Показать</button></span></label>
+          <label class="access-remember"><input id="loginRemember" type="checkbox" name="remember_me" />Запомнить меня</label>
           <p class="field-error" id="loginError" role="alert"></p>
           <button class="button primary" id="loginSubmit" type="submit">Войти</button>
         </form>
         <form class="access-card access-form" id="passwordForm" novalidate hidden>
           <h1>Создайте новый пароль</h1>
           <p id="passwordExplanation">Временный пароль действует только до первой смены.</p>
+          <label class="access-field" id="currentPasswordField" hidden>Текущий пароль<span class="password-input"><input id="currentPassword" name="current_password" type="password" autocomplete="current-password" maxlength="1024" aria-describedby="currentPasswordError" /><button type="button" data-password-toggle="currentPassword" aria-pressed="false" aria-controls="currentPassword">Показать</button></span></label>
+          <p class="field-error" id="currentPasswordError" role="alert"></p>
           <label class="access-field">Новый пароль<span class="password-input"><input id="newPassword" name="new_password" type="password" autocomplete="new-password" minlength="15" maxlength="1024" aria-describedby="passwordRules newPasswordError" required /><button type="button" data-password-toggle="newPassword" aria-pressed="false" aria-controls="newPassword">Показать</button></span></label>
           <ul class="password-rules" id="passwordRules"><li id="passwordRule-length">Минимум 15 символов</li><li id="passwordRule-special">Хотя бы один спецсимвол</li><li id="passwordRule-clean">Без пробелов</li></ul>
           <p class="field-error" id="newPasswordError" role="alert"></p>
@@ -80,7 +82,6 @@
       </section>
       <section class="profile-view" id="profileView" hidden aria-labelledby="profileTitle">
         <header class="users-heading"><h1 id="profileTitle" tabindex="-1">Профиль</h1><p>Личные данные и безопасность учётной записи</p></header>
-        <p class="warning-notice" id="profilePasswordWarning" role="status" hidden>Пароль не менялся 60 дней или больше. Рекомендуем обновить его.</p>
         <div class="profile-grid">
           <form class="profile-card access-form" id="profileForm">
             <h2>Личные данные</h2>
@@ -100,7 +101,7 @@
             <label class="access-field">Повторите новый пароль<span class="password-input"><input id="profileConfirmPassword" name="confirm_password" type="password" autocomplete="new-password" maxlength="1024" aria-describedby="profileConfirmPasswordError" required /><button type="button" data-password-toggle="profileConfirmPassword" aria-pressed="false" aria-controls="profileConfirmPassword">Показать</button></span></label>
             <p class="field-error" id="profileConfirmPasswordError" role="alert"></p>
             <ul class="password-rules" id="profilePasswordRules"><li id="profilePasswordRule-length">Минимум 15 символов</li><li id="profilePasswordRule-special">Хотя бы один спецсимвол</li><li id="profilePasswordRule-different">Отличается от текущего</li><li id="profilePasswordRule-clean">Без пробелов</li></ul>
-            <p class="field-help">Рекомендуем обновлять пароль каждые 60 дней.</p>
+            <p class="field-help">Пароль необходимо менять каждые 60 дней.</p>
             <p class="success-notice" id="profilePasswordFeedback" role="status"></p>
             <button class="button primary" id="profilePasswordSubmit" type="submit">Изменить пароль</button>
           </form>
@@ -315,7 +316,7 @@
 
     <dialog id="criteriaDialog" aria-labelledby="criteriaTitle">
       <div class="dialog-shell">
-        <header class="dialog-header"><div><p class="eyebrow">Справочник · правила от 5 ноября 2026</p><h2 id="criteriaTitle">Критерии оценки модели</h2></div><button class="icon-button" id="closeCriteria" type="button" aria-label="Закрыть справочник">×</button></header>
+        <header class="dialog-header"><div><p class="eyebrow">Справочник · правила</p><h2 id="criteriaTitle">Критерии оценки модели</h2></div><button class="icon-button" id="closeCriteria" type="button" aria-label="Закрыть справочник">×</button></header>
         <div class="dialog-content criteria-content">
           <p class="criteria-intro">Справочник описывает показатели и статусы, которые формируются автоматически по аудиозаписи и расшифровке звонка.</p>
           <section class="report-section"><h3>Эмоциональный окрас диалога</h3>
@@ -336,7 +337,7 @@
             </dl>
           </section>
           <section class="report-section"><h3>Проверка отчёта</h3><p>Тег «Требует проверки» присваивается отчётам, в которых уверенность модели по результату обращения или эмоциональному окрасу составляет менее 60%.</p></section>
-          <section class="report-section"><h3>Заявитель / владелец записи</h3><p>Отображается имя заявителя или лица, на которое оформляется обращение по ходу разговора. При отсутствии имени в диалоге указывается «Имя не определено».</p><p>Реплики в расшифровке распределяются между клиентом и оператором по смыслу разговора.</p></section>
+          <section class="report-section"><h3>Заявитель / владелец записи</h3><p>Отображается имя позвонившего заявителя, если он представился сам, либо имя из телефонии; имена третьих лиц из разговора не подставляются. При отсутствии имени указывается «Имя не определено».</p><p>В двухканальных записях реплики клиента и оператора разделяются по телефонным каналам, в одноканальных — по смыслу разговора.</p></section>
           <section class="report-section"><h3>Версии отчёта (Текущий / Старый)</h3><p>При повторной обработке звонка исходный отчёт сохраняется в архиве. Переключатель «Текущий / Старый» в шапке отчёта открывает выбранную версию отчёта и соответствующий PDF.</p></section>
         </div>
         <footer class="dialog-footer"><button class="button ghost" id="closeCriteriaBottom" type="button">Закрыть справочник</button></footer>

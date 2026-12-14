@@ -8,38 +8,110 @@ const user = { id: "profile-user", username: "dummy.profile", role: "user", firs
 const full = (extra = {}) => ({ authenticated: true, user: { ...user }, role: "user", password_change_required: false, csrf_token: "dummy-profile-csrf", ...extra });
 
 for (const role of ["user", "admin"]) {
-  test(`${role} has profile and unrestricted calls with an aged password`, async () => {
-    const app = dashboard({ sessionState: full({ role, user: { ...user, role, password_expired: true } }) });
+  test(`${role} is redirected to password change at the server age gate`, async () => {
+    const app = dashboard({ sessionState: full({ role, user: { ...user, role, password_expired: true }, password_change_required: true, password_change_reason: "expired" }) });
     await flush();
-    assert.equal(app.element("#passwordAgeNotice").hidden, false);
-    assert.equal(app.element("#passwordForm").hidden, true);
-    assert.equal(app.element("#dashboardView").hidden, false);
-    assert.equal(app.element("#navProfile").hidden, false);
-    assert.equal(app.element("#navUsers").hidden, role !== "admin");
-    assert.ok(app.requests.some(({ url }) => url.startsWith("/api/calls?")));
-    await app.element("#openPasswordProfile").listeners.click();
-    assert.equal(app.element("#profileView").hidden, false);
-    assert.equal(app.element("#profilePasswordWarning").hidden, false);
-    assert.equal(app.element("#passwordAgeNotice").hidden, true);
-    assert.equal(app.element("#profileFirstName").value, "Анна");
-    assert.equal(app.element("#profileUsername").textContent, "dummy.profile");
+    assert.equal(app.element("#passwordForm").hidden, false);
+    assert.equal(app.element("#dashboardView").hidden, true);
+    assert.equal(app.element("#mainMenu").hidden, true);
+    assert.equal(app.element("#currentPasswordField").hidden, false);
+    assert.equal(app.element("#currentPassword").required, true);
+    assert.match(app.element("#passwordExplanation").textContent, /60 дней/);
+    assert.equal(app.requests.some(({ url }) => !url.startsWith("/api/auth/")), false);
+    await app.evaluate("access.showProfile()");
+    await app.evaluate("access.showDashboard()");
+    assert.equal(app.element("#passwordForm").hidden, false);
+    assert.equal(app.streams.length, 0);
   });
 }
 
-test("session password_warning also warns without creating a change gate", async () => {
-  const app = dashboard({ sessionState: full({ password_warning: true }) });
+test("background session check redirects an already-open dashboard and closes updates", async () => {
+  const app = dashboard({ sessionState: full() });
   await flush();
-  assert.equal(app.element("#passwordAgeNotice").hidden, false);
-  assert.equal(app.streams.length, 1);
+  app.setSession(full({ password_change_required: true, password_change_reason: "expired" }));
+  await app.evaluate("access.verifySession()");
+  assert.equal(app.element("#passwordForm").hidden, false);
+  assert.equal(app.element("#dashboardView").hidden, true);
+  assert.equal(app.streams[0].closed, true);
+  assert.equal(app.element("#callJournal").innerHTML, "");
+});
+
+for (const remember of [false, true]) {
+  test(`login sends explicit remember choice ${remember}`, async () => {
+    const app = dashboard({ sessionState: null });
+    await flush();
+    app.setAuthHandler((url) => url.endsWith("/login") ? reply(full()) : null);
+    app.element("#loginRemember").checked = remember;
+    app.element("#loginUsername").value = "dummy.profile";
+    app.element("#loginPassword").value = "DummyCurrentPassword!42";
+    await app.element("#loginForm").listeners.submit(submit);
+    const request = app.requests.find(({ url }) => url.endsWith("/login"));
+    assert.equal(JSON.parse(request.body).remember_me, remember);
+  });
+}
+
+test("expired-password form requires current password and stays open on a wrong one", async () => {
+  const app = dashboard({ sessionState: full({ password_change_required: true, password_change_reason: "expired" }) });
+  await flush();
+  app.element("#newPassword").value = "DummyChangedPassword!42";
+  app.element("#confirmPassword").value = "DummyChangedPassword!42";
+  await app.element("#passwordForm").listeners.submit(submit);
+  assert.match(app.element("#currentPasswordError").textContent, /текущий пароль/i);
+  assert.equal(app.requests.some(({ url }) => url.endsWith("/change-password")), false);
+  app.element("#currentPassword").value = "WrongDummyPassword!42";
+  app.setAuthHandler((url) => url.endsWith("/change-password") ? reply({ code: "current_password_invalid", detail: "Неверный текущий пароль" }, 401) : null);
+  await app.element("#passwordForm").listeners.submit(submit);
+  const change = app.requests.find(({ url }) => url.endsWith("/change-password"));
+  assert.equal(JSON.parse(change.body).current_password, "WrongDummyPassword!42");
+  assert.match(app.element("#currentPasswordError").textContent, /Неверный/);
+  assert.equal(app.element("#passwordForm").hidden, false);
+  assert.equal(app.element("#loginForm").hidden, true);
+});
+
+test("administrator creation sends the selected role and defaults to user", async () => {
+  const app = dashboard({ sessionState: full({ role: "admin", user: { ...user, role: "admin" } }) });
+  await flush();
+  app.setAuthHandler((url) => url === "/api/auth/users" ? reply([]) : null);
+  await app.evaluate("access.showUsers()");
+  app.evaluate('access.openUserAction("create")');
+  assert.match(app.element("#userActionFields").innerHTML, /id="createRole"/);
+  assert.equal(app.element("#createRole").value, "user");
+  app.element("#createRole").value = "admin";
+  app.element("#createUsername").value = "backup.admin";
+  app.setAuthHandler((url, opts) => opts.method === "POST" ? reply({ user: { username: "backup.admin", role: "admin" }, temporary_password: "DummyTemporaryPassword!42" }, 201) : reply([]));
+  await app.element("#userActionForm").listeners.submit(submit);
+  assert.equal(JSON.parse(app.requests.find(({ method }) => method === "POST").body).role, "admin");
+});
+
+test("role dropdown reuses shared selection, keyboard and registry cleanup", async () => {
+  const app = dashboard({ sessionState: full({ role: "admin", user: { ...user, role: "admin" } }) });
+  await flush();
+  app.setAuthHandler(() => reply([]));
+  await app.evaluate("access.showUsers()");
+  app.evaluate('access.openUserAction("create")');
+  const trigger = app.element("#createRoleTrigger"), menu = app.element("#createRoleMenu");
+  trigger.listeners.click();
+  assert.equal(menu.hidden, false);
+  menu.listeners.click({ target: { closest: () => app.element("#createRoleAdmin") } });
+  assert.equal(app.element("#createRole").value, "admin");
+  assert.equal(app.element("#createRoleValue").textContent, "Администратор");
+  assert.equal(menu.hidden, true);
+  trigger.listeners.keydown({ key: "ArrowDown", preventDefault() {} });
+  assert.equal(menu.hidden, false);
+  menu.listeners.keydown({ key: "Escape", preventDefault() {} });
+  assert.equal(menu.hidden, true);
+  assert.equal(app.document.activeElement, trigger);
+  app.element("#closeUserDialog").listeners.click();
+  assert.equal(app.evaluate("customSelects.length"), 0);
 });
 
 test("recent passwords do not show a warning and profile round trip preserves call filter drafts", async () => {
   const app = dashboard({ sessionState: full() });
   await flush();
-  assert.equal(app.element("#passwordAgeNotice").hidden, true);
+  assert.equal(app.element("#passwordForm").hidden, true);
   app.element("#callSearch").value = "несохранённый поиск";
   await app.evaluate("access.showProfile()");
-  assert.equal(app.element("#profilePasswordWarning").hidden, true);
+  assert.equal(app.element("#profileView").hidden, false);
   await app.evaluate("access.showDashboard()");
   assert.equal(app.element("#callSearch").value, "несохранённый поиск");
 });
@@ -118,7 +190,7 @@ test("profile password change rotates CSRF, clears warning and stays in profile"
   assert.equal(change.headers["X-CSRF-Token"], "dummy-profile-csrf");
   assert.equal(app.element("#profileView").hidden, false);
   assert.equal(app.element("#passwordChanged").hidden, true);
-  assert.equal(app.element("#passwordAgeNotice").hidden, true);
+  assert.equal(app.element("#passwordForm").hidden, true);
   assert.match(app.element("#profilePasswordFeedback").textContent, /Пароль изменён/);
   assert.equal(app.element("#profileCurrentPassword").value, "");
   assert.equal(app.element("#profileNewPassword").value, "");
@@ -245,7 +317,7 @@ test("creation sends optional names and still accepts username alone", async () 
     app.element("#createLastName").value = names.last_name;
     await app.element("#userActionForm").listeners.submit(submit);
     const create = app.requests.findLast(({ method }) => method === "POST");
-    assert.deepEqual(JSON.parse(create.body), { username: "dummy.new", ...names });
+    assert.deepEqual(JSON.parse(create.body), { username: "dummy.new", role: "user", ...names });
     app.element("#closeUserDialog").listeners.click();
   }
 });
