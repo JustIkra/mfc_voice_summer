@@ -4,100 +4,73 @@ from pathlib import Path
 
 import yaml
 
-
-def test_voice_compose_runs_queue_worker_service() -> None:
-    compose = Path("docker-compose.voice.yml").read_text(encoding="utf-8")
-
-    assert "\n  worker:\n" in compose
-    assert "python -m call_analytics.worker_app" in compose
-    assert "VOICE_RABBITMQ_URL: amqp://guest:guest@rabbitmq/" in compose
+COMPOSE = Path("compose.yaml").read_text(encoding="utf-8")
+SERVICES = yaml.safe_load(COMPOSE)["services"]
 
 
-def test_voice_model_api_services_build_local_image() -> None:
-    compose = yaml.safe_load(Path("docker-compose.voice.yml").read_text(encoding="utf-8"))
-
-    for service_name in ("asr-api", "diarization-api", "emotion-api"):
-        service = compose["services"][service_name]
-
-        assert service["image"] == "mfc-voice-model-api:latest"
-        assert service["build"]["context"] == "./docker/voice-model-api"
-
-
-def test_qwen_healthcheck_uses_python3_available_in_vllm_image() -> None:
-    compose = yaml.safe_load(Path("docker-compose.voice.yml").read_text(encoding="utf-8"))
-
-    healthcheck = compose["services"]["qwen-api"]["healthcheck"]["test"]
-
-    assert healthcheck[:2] == ["CMD", "python3"]
+def test_single_compose_file() -> None:
+    files = {
+        path.name
+        for pattern in ("compose*.y*ml", "docker-compose*.y*ml")
+        for path in Path(".").glob(pattern)
+    }
+    assert files == {"compose.yaml"}
 
 
-def test_qwen_default_context_covers_long_call_reports() -> None:
-    compose = yaml.safe_load(Path("docker-compose.voice.yml").read_text(encoding="utf-8"))
-    command = compose["services"]["qwen-api"]["command"]
+def test_queue_worker_connects_to_broker() -> None:
+    worker = SERVICES["worker"]
+    assert worker["command"] == "python -m call_analytics.worker_app"
+    assert worker["environment"]["VOICE_RABBITMQ_URL"].endswith("@rabbitmq/")
+    assert worker["depends_on"]["rabbitmq"]["condition"] == "service_healthy"
 
-    max_model_len_index = command.index("--max-model-len") + 1
 
-    assert command[max_model_len_index] == "${VOICE_QWEN_MAX_MODEL_LEN:-131072}"
+def test_voice_models_use_existing_offline_images() -> None:
+    for model in ("asr", "diarization", "emotion"):
+        service = SERVICES[f"{model}-api"]
+        assert service["image"].startswith("${VOICE_" + model.upper() + "_IMAGE:?")
+        assert service["pull_policy"] == "never"
+        assert service["environment"]["HF_HUB_OFFLINE"] == "1"
+
+
+def test_report_model_healthcheck_uses_local_server() -> None:
+    healthcheck = SERVICES["inkling-api"]["healthcheck"]["test"]
+    assert healthcheck[:3] == ["CMD", "python3", "-c"]
+    assert "http://127.0.0.1:8080/health" in healthcheck[3]
 
 
 def test_runtime_mounts_recording_archive_with_least_privilege() -> None:
-    compose = yaml.safe_load(Path("docker-compose.voice.yml").read_text(encoding="utf-8"))
-    web = compose["services"]["web"]
-    worker = compose["services"]["worker"]
-    sync = compose["services"]["grandstream-sync"]
-    web_volumes = web["volumes"]
-    worker_volumes = worker["volumes"]
-    sync_volumes = sync["volumes"]
+    for name in ("web", "worker", "grandstream-sync", "audio-backfill"):
+        service = SERVICES[name]
+        volumes = {volume["target"]: volume for volume in service["volumes"]}
+        assert volumes["/data/db"]["source"] == "./.data"
+        if name != "web":
+            assert volumes["/data/staging"]["source"] == "./.staging"
+        archive = volumes["/data/recordings"]
+        assert archive["source"] == "/var/recordings-voice-summer"
+        assert archive.get("read_only", False) is (name in {"web", "worker"})
+        assert service["environment"]["VOICE_ARCHIVE_DIR"] == archive["target"]
 
-    assert "./.data:/data/db" in web_volumes
-    assert "./.data:/data/db" in worker_volumes
-    assert "./.data:/data/db" in sync_volumes
-    assert "./.staging:/data/staging" in worker_volumes
-    assert "./.staging:/data/staging" in sync_volumes
-    assert "/var/recordings-voice-summer:/data/recordings:ro" in web_volumes
-    assert "/var/recordings-voice-summer:/data/recordings" in sync_volumes
-    assert "/var/recordings-voice-summer:/data/recordings:ro" in worker_volumes
-    assert web["environment"]["VOICE_ARCHIVE_DIR"] == "/data/recordings"
-    assert sync["environment"]["VOICE_ARCHIVE_DIR"] == "/data/recordings"
-    assert worker["environment"]["VOICE_ARCHIVE_DIR"] == "/data/recordings"
-    serialized = Path("docker-compose.voice.yml").read_text(encoding="utf-8")
-    assert "/media/audio" not in serialized
-    assert "VOICE_UPLOADS_DIR" not in serialized
-    assert ".reports" not in serialized
+    for obsolete in ("/media/audio", "VOICE_UPLOADS_DIR", "uploads", ".reports"):
+        assert obsolete not in COMPOSE
 
 
-def test_compose_adds_disabled_by_default_grandstream_sync() -> None:
-    compose = yaml.safe_load(Path("docker-compose.voice.yml").read_text(encoding="utf-8"))
-    service = compose["services"]["grandstream-sync"]
-
+def test_grandstream_sync_is_disabled_by_default() -> None:
+    service = SERVICES["grandstream-sync"]
     assert service["command"] == "python -m call_analytics.sync_app"
     assert service["environment"]["VOICE_DB_PATH"] == "/data/db/call-analytics.sqlite3"
     assert service["environment"]["VOICE_SYNC_ENABLED"] == "${VOICE_SYNC_ENABLED:-no}"
+    assert service["environment"]["VOICE_SYNC_RUN_ON_START"] == "${VOICE_SYNC_RUN_ON_START:-no}"
     assert service["environment"]["VOICE_GRANDSTREAM_QUEUE"] == "${VOICE_GRANDSTREAM_QUEUE:-6500}"
 
 
 def test_compose_starts_final_backfill_after_processing_queue() -> None:
-    compose = yaml.safe_load(Path("docker-compose.voice.yml").read_text(encoding="utf-8"))
-    service = compose["services"]["audio-backfill"]
-
+    service = SERVICES["audio-backfill"]
     assert service["command"] == "python -m call_analytics.backfill_after_queue_app"
     assert service["restart"] == "unless-stopped"
     assert service["environment"]["VOICE_BACKFILL_LIMIT"] == "${VOICE_BACKFILL_LIMIT:-10000}"
     assert service["environment"]["VOICE_BACKFILL_POLL_SECONDS"] == (
         "${VOICE_BACKFILL_POLL_SECONDS:-60}"
     )
-    assert "/var/recordings-voice-summer:/data/recordings" in service["volumes"]
-    assert "./.data:/data/db" in service["volumes"]
-    assert "./.staging:/data/staging" in service["volumes"]
-
-
-def test_prod_override_does_not_restore_archive_or_upload_mounts() -> None:
-    compose = yaml.safe_load(Path("docker-compose.prod.yml").read_text(encoding="utf-8"))
-    serialized = Path("docker-compose.prod.yml").read_text(encoding="utf-8")
-
-    assert "/media/audio" not in serialized
-    assert "uploads" not in serialized
-    assert compose["services"]["qwen-api"]["deploy"]["resources"]["reservations"]
 
 
 def test_web_image_installs_ffmpeg_and_internal_ca() -> None:
