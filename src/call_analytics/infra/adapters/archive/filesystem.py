@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -48,7 +49,7 @@ class FilesystemRecordingArchive(RecordingArchive):
         self._bitrate = bitrate
         self._reserve_bytes = reserve_bytes
         self._encoder = encoder or _encode_opus
-        self._probe = probe or _probe_ogg
+        self._probe = probe
         self._disk_usage = disk_usage or shutil.disk_usage
 
     async def store(
@@ -108,7 +109,11 @@ class FilesystemRecordingArchive(RecordingArchive):
                     "recording archive output is empty",
                 )
             try:
-                valid = self._probe(temporary)
+                valid = (
+                    self._probe(temporary)
+                    if self._probe is not None
+                    else _probe_ogg(temporary, channels)
+                )
             except Exception as error:
                 raise RecordingArchiveError(
                     "ARCHIVE_ENCODING",
@@ -214,7 +219,25 @@ def _encode_opus(source: Path, target: Path, bitrate: str, channels: int = 1) ->
         raise RecordingArchiveError("ARCHIVE_ENCODING", "ffmpeg rejected recording")
 
 
-def _probe_ogg(path: Path) -> bool:
+def _probe_ogg(path: Path, channels: int) -> bool:
+    info = _run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-f",
+            "ogg",
+            "-show_entries",
+            "stream=codec_name,channels",
+            "-of",
+            "json",
+            str(path),
+        ]
+    )
+    if info.returncode or info.stderr:
+        return False
+    if json.loads(info.stdout).get("streams") != [{"codec_name": "opus", "channels": channels}]:
+        return False
     result = _run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "null", "-"])
     return result.returncode == 0
 

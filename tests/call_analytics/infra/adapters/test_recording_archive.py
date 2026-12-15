@@ -120,6 +120,45 @@ async def test_default_opus_encoder_builds_stereo_and_mono_ffmpeg_commands(
     assert mono_cmd[mono_cmd.index("-b:a") + 1] == "24k"
 
 
+@pytest.mark.parametrize("audio", [WAV_AUDIO, STEREO_WAV_AUDIO], ids=["mono", "stereo"])
+async def test_archive_round_trips_real_opus_channels(tmp_path: Path, audio: AudioBlob) -> None:
+    import subprocess
+
+    archive = FilesystemRecordingArchive(tmp_path, reserve_bytes=0)
+    await archive.store(RID, audio)
+    path = archive.archive_path(RID)
+    result = subprocess.check_output(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_name,channels",
+            "-of",
+            "csv=p=0",
+            str(path),
+        ]
+    )
+    assert result.strip() == (b"opus,2" if audio.layout is ChannelLayout.STEREO else b"opus,1")
+
+
+async def test_archive_rejects_stereo_downmixed_to_valid_mono(tmp_path: Path) -> None:
+    from call_analytics.infra.adapters.archive.filesystem import _encode_opus
+
+    def downmix(source: Path, target: Path, bitrate: str, channels: int) -> None:
+        assert channels == 2
+        _encode_opus(source, target, bitrate, 1)
+
+    archive = FilesystemRecordingArchive(tmp_path, reserve_bytes=0, encoder=downmix)
+    with pytest.raises(RecordingArchiveError) as captured:
+        await archive.store(RID, STEREO_WAV_AUDIO)
+
+    assert captured.value.kind == "ARCHIVE_ENCODING"
+    assert await archive.locate(RID) is None
+    assert not list(tmp_path.rglob("*.tmp"))
+    assert not list(tmp_path.rglob("*.input.wav"))
+
+
 async def test_archive_refuses_write_below_reserve(tmp_path: Path) -> None:
     archive = FilesystemRecordingArchive(
         tmp_path,
