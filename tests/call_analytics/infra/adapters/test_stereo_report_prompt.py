@@ -5,7 +5,10 @@ import unittest
 from datetime import UTC, datetime
 from typing import Any
 
-from call_analytics.infra.adapters.model_api.stereo_report import StereoInklingReportGenerator
+from call_analytics.infra.adapters.model_api.stereo_report import (
+    StereoInklingReportGenerator,
+    _parse_summary,
+)
 from call_analytics.infra.http import PostJson
 from call_analytics.service.ports import ReportGeneratorError
 from domain import (
@@ -121,7 +124,108 @@ def _generator(post_json: PostJson, max_tokens: int = 16384) -> StereoInklingRep
     )
 
 
+class StereoSummaryTests(unittest.TestCase):
+    def test_summary_masks_names_and_ticket_codes_but_keeps_appointment_times(self) -> None:
+        result = _parse_summary(
+            {
+                "caller_name": {"value": "Анна", "confidence": 0.9},
+                "summary": (
+                    "Анна попросила записать отца. Записан Смирнов Пётр Иванович "
+                    "на 17 декабря в 10:15, талон Р-27. Второй талон № К5 на 11:00."
+                ),
+            }
+        )
+        self.assertEqual(result.caller_name, "Анна")
+        self.assertEqual(result.caller_name_confidence, 0.9)
+        self.assertEqual(
+            result.summary,
+            "[имя скрыто] попросила записать отца. Записан [имя скрыто] "
+            "на 17 декабря в 10:15, талон [номер скрыт]. Второй талон [номер скрыт] на 11:00.",
+        )
+
+    def test_summary_masks_third_party_name_even_when_caller_is_unknown(self) -> None:
+        body = _summary()
+        body["summary"] = "Иван Сергеевич Соколов записан на вторник, номер талона A12."
+        result = _parse_summary(body)
+        self.assertIsNone(result.caller_name)
+        self.assertEqual(
+            result.summary, "[имя скрыто] записан на вторник, номер талона [номер скрыт]."
+        )
+
+    def test_summary_masks_declined_name_of_recipient(self) -> None:
+        body = _summary()
+        body["summary"] = "Оператор записал Петрову Ольгу Сергеевну на 15:10."
+        self.assertEqual(_parse_summary(body).summary, "Оператор записал [имя скрыто] на 15:10.")
+
+    def test_summary_keeps_action_before_recipient_name(self) -> None:
+        body = _summary()
+        body["summary"] = "Записан Иван Сергеевич Соколов на пятницу."
+        self.assertEqual(_parse_summary(body).summary, "Записан [имя скрыто] на пятницу.")
+
+    def test_ticket_labels_and_numbers_do_not_consume_times_or_dates(self) -> None:
+        body = _summary()
+        body["summary"] = (
+            "Талон в10:15, номер талона: Р-27. Талон №123 к9:00. "
+            "Талон к9:00 на 12.01, талон 13 декабря."
+        )
+        self.assertEqual(
+            _parse_summary(body).summary,
+            "Талон в10:15, номер талона: [номер скрыт]. Талон [номер скрыт] к9:00. "
+            "Талон к9:00 на 12.01, талон 13 декабря.",
+        )
+
+    def test_summary_keeps_dates_counts_and_non_personal_names(self) -> None:
+        body = _summary()
+        text = (
+            "Клиенту нужен талон в 09:30 на 15.12.2026. "
+            "Один талон на 2 заявления, второй талон на 10:15. "
+            "Оператор направил в Социальный Фонд России."
+        )
+        body["summary"] = text
+        self.assertEqual(_parse_summary(body).summary, text)
+
+    def test_summary_masks_combined_codes_and_misheard_ticket_label_after_time(self) -> None:
+        body = _summary()
+        body["summary"] = (
+            "На 9:15, талон Г4/В6. Вторая запись на 11:40, салон М-12. Ориентир — салон А-15."
+        )
+        self.assertEqual(
+            _parse_summary(body).summary,
+            "На 9:15, талон [номер скрыт]. Вторая запись на 11:40, салон [номер скрыт]. "
+            "Ориентир — салон А-15.",
+        )
+
+
 class StereoReportRuntimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_resolution_masks_identity_and_codes_preserving_evidence_reference(self) -> None:
+        resolution = _resolution()
+        resolution["question_resolved"]["evidence"][0]["fact"] = (
+            "Оператор: записал Петрову Ольгу Сергеевну на 10:15, талон М12. "
+            "Вторая запись в 10:30, талон № К-5."
+        )
+
+        async def post(url: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
+            name = payload["response_format"]["json_schema"]["name"]
+            return _response(
+                {
+                    "call_summary": _summary(),
+                    "question_resolution": resolution,
+                    "dialogue_background": _tone(),
+                }[name]
+            )
+
+        report = await _generator(post).generate(*_sample_inputs())
+        self.assertEqual(
+            report.question_resolved.evidence,
+            (
+                "[00:04-00:09] Оператор: записал [имя скрыто] на 10:15, талон [номер скрыт]. "
+                "Вторая запись в 10:30, талон [номер скрыт].",
+            ),
+        )
+        self.assertEqual(
+            report.emotional_assessment.evidence, ("[02:03-02:04] Клиент: завершил разговор.",)
+        )
+
     async def test_split_requests_preserve_exact_role_projections(self) -> None:
         requests: list[dict[str, Any]] = []
 

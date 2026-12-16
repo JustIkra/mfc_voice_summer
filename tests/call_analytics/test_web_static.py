@@ -236,6 +236,21 @@ def test_partial_criteria_covers_answered_questions_in_multi_request_calls() -> 
             assert rule in text
 
 
+def test_stereo_criteria_distinguish_out_of_scope_from_no_slots() -> None:
+    html = _read("index.html").split("<h3>Вопрос решён</h3>", 1)[1]
+    docs = Path("README.md").read_text(encoding="utf-8")
+    for source, yes, partial, no in (
+        (html, "<dt>Да</dt>", "<dt>Частично</dt>", "<dt>Нет</dt>"),
+        (docs, "- `yes`", "- `partial`", "- `no`"),
+    ):
+        resolved, rest = source.split(yes, 1)[1].split(partial, 1)
+        incomplete = rest.split(no, 1)[0]
+        assert "МФЦ не предоставляет" in resolved
+        assert "открытых вопросов не осталось" in resolved
+        assert "МФЦ не предоставляет" not in incomplete
+        assert "нет свободных талонов" in incomplete
+
+
 def test_audio_player_exists_only_in_report_renderer() -> None:
     html = _read("index.html")
     script = _read("assets/app.js")
