@@ -251,6 +251,20 @@ def test_stereo_criteria_distinguish_out_of_scope_from_no_slots() -> None:
         assert "нет свободных талонов" in incomplete
 
 
+def test_stereo_criteria_distinguish_a_misdial_from_a_request_for_directions() -> None:
+    html = _read("index.html").split("<h3>Вопрос решён</h3>", 1)[1]
+    docs = Path("README.md").read_text(encoding="utf-8")
+    for source, yes, partial, unknown in (
+        (html, "<dt>Да</dt>", "<dt>Частично</dt>", "<dt>Не определено</dt>"),
+        (docs, "- `yes`", "- `partial`", "- `unknown`"),
+    ):
+        resolved = source.split(yes, 1)[1].split(partial, 1)[0]
+        undefined = source.split(unknown, 1)[1].splitlines()[0]
+        assert "понял, куда обратиться" in resolved
+        assert "случайно набрал номер" in undefined
+        assert "без вопроса или просьбы" in undefined
+
+
 def test_audio_player_exists_only_in_report_renderer() -> None:
     html = _read("index.html")
     script = _read("assets/app.js")

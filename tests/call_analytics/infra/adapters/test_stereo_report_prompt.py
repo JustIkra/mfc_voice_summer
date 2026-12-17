@@ -280,6 +280,9 @@ class StereoReportRuntimeTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(_request_body(summary), {"transcript": expected})
         self.assertEqual(_request_body(resolution), {"transcript": expected})
+        rules = resolution["messages"][0]["content"]
+        self.assertIn("нет вопроса или просьбы, ставь unknown", rules)
+        self.assertIn("задал вопрос вне компетенции МФЦ", rules)
         self.assertNotIn("question_resolved", summary["messages"][0]["content"])
         self.assertNotIn("caller_name", resolution["messages"][0]["content"])
         self.assertEqual(
@@ -289,7 +292,6 @@ class StereoReportRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 "acoustics": {"granularity": "speaker_summary", "client": ["positive", "other"]},
             },
         )
-        self.assertEqual(tone["chat_template_kwargs"], {"reasoning_effort": "medium"})
         for req, name, field, expected_fields, ids, count in (
             (
                 summary,
@@ -318,6 +320,7 @@ class StereoReportRuntimeTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(branch=name):
                 self.assertEqual(req["model"], "inkling")
+                self.assertEqual(req["chat_template_kwargs"], {"reasoning_effort": "medium"})
                 self.assertEqual(req["seed"], 20261208)
                 self.assertTrue(req["messages"][0]["content"].endswith("\n"), name)
                 self.assertFalse(req["messages"][0]["content"].endswith("\n\n"), name)

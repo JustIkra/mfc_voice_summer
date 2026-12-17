@@ -28,6 +28,16 @@
     ]
   },
   {
+    "name": "accidental-dial-no-request",
+    "expected_resolution": "unknown",
+    "turns": [
+      ["operator", "Добрый день, МФЦ."],
+      ["client", "Извините, случайно набрала ваш номер."],
+      ["operator", "Ничего страшного. Всего доброго."],
+      ["client", "До свидания."]
+    ]
+  },
+  {
     "name": "wrong-recipient",
     "expected_resolution": "yes",
     "turns": [
