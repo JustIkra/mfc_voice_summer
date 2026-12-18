@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import time
 from pathlib import Path
 
-from call_analytics.bootstrap import AppSettings, build_application
+from call_analytics.bootstrap import ApplicationFactory, AppSettings, build_application
 from call_analytics.infra.adapters.archive import FilesystemRecordingArchive
 from call_analytics.infra.adapters.queue import RabbitMQProcessingQueue
 from call_analytics.infra.adapters.sqlite import (
@@ -13,6 +13,7 @@ from call_analytics.infra.adapters.sqlite import (
     SqliteSyncRunRepository,
 )
 from call_analytics.infra.adapters.transient import FilesystemRecordingWorkspace
+from call_analytics.infra.inkling_guard import InklingContextGuard
 from call_analytics.service import (
     CallProcessingService,
     DashboardService,
@@ -96,3 +97,34 @@ def test_settings_default_sync_batch_limit_is_3000(monkeypatch) -> None:
     settings = AppSettings.from_env()
 
     assert settings.sync_batch_limit == 3000
+
+
+def test_worker_factory_shares_single_inkling_guard_between_stereo_and_mono(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("VOICE_INKLING_SLOTS", "4")
+    monkeypatch.setenv("VOICE_INKLING_KV_POOL_TOKENS", "131072")
+    monkeypatch.setenv("VOICE_INKLING_SLOT_CONTEXT_TOKENS", "81920")
+    monkeypatch.setenv("VOICE_WORKER_REPORT_BATCH_SIZE", "2")
+    base = AppSettings.from_env()
+    settings = AppSettings(
+        db_path=tmp_path / "data" / "calls.sqlite3",
+        staging_dir=tmp_path / "staging",
+        archive_dir=tmp_path / "archive",
+        inkling_slots=base.inkling_slots,
+        inkling_kv_pool_tokens=base.inkling_kv_pool_tokens,
+        inkling_slot_context_tokens=base.inkling_slot_context_tokens,
+        worker_report_batch_size=base.worker_report_batch_size,
+    )
+
+    factory = ApplicationFactory(settings)
+    worker_app = factory.worker()
+
+    assert isinstance(factory.inkling_guard, InklingContextGuard)
+    assert worker_app.worker.report_batch_size == 2
+    mono_gen = worker_app.pipeline._report_generator
+    stereo_ports = worker_app.pipeline._stereo
+    assert stereo_ports is not None
+    stereo_gen = stereo_ports.report_generator
+    assert getattr(mono_gen, "_post_json", None) is factory.inkling_guard
+    assert getattr(stereo_gen, "_post_json", None) is factory.inkling_guard

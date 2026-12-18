@@ -30,6 +30,15 @@ services:
       NVIDIA_VISIBLE_DEVICES: ${ASR_NVIDIA_VISIBLE_DEVICES:-${NVIDIA_VISIBLE_DEVICES:-0}}
       HF_HUB_OFFLINE: '1'
       TRANSFORMERS_OFFLINE: '1'
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      OPENBLAS_NUM_THREADS: '1'
+      TORCH_NUM_THREADS: '2'
+      PYTORCH_CUDA_ALLOC_CONF: ${VOICE_PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}
+    cpus: 2.0
+    mem_reservation: 2g
+    mem_limit: 5g
+    pids_limit: 192
     expose:
     - '8100'
     healthcheck:
@@ -89,6 +98,10 @@ services:
       retries: 5
       start_period: 10s
     image: ${VOICE_AUTH_IMAGE:-${VOICE_WEB_IMAGE:?Set the tested existing web image identity in .env}}
+    cpus: 0.5
+    mem_reservation: 128m
+    mem_limit: 512m
+    pids_limit: 96
     pull_policy: never
     restart: unless-stopped
     volumes:
@@ -126,6 +139,10 @@ services:
       VOICE_STAGING_DIR: /data/staging
     image: ${VOICE_AUDIO_BACKFILL_IMAGE:?Set the tested existing audio-backfill image
       identity in .env}
+    cpus: 1.0
+    mem_reservation: 256m
+    mem_limit: 1536m
+    pids_limit: 128
     networks:
       default: null
     restart: unless-stopped
@@ -164,6 +181,15 @@ services:
       NVIDIA_VISIBLE_DEVICES: ${DIARIZATION_NVIDIA_VISIBLE_DEVICES:-${NVIDIA_VISIBLE_DEVICES:-0}}
       HF_HUB_OFFLINE: '1'
       TRANSFORMERS_OFFLINE: '1'
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      OPENBLAS_NUM_THREADS: '1'
+      TORCH_NUM_THREADS: '2'
+      PYTORCH_CUDA_ALLOC_CONF: ${VOICE_PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}
+    cpus: 2.0
+    mem_reservation: 2g
+    mem_limit: 6g
+    pids_limit: 192
     expose:
     - '8100'
     healthcheck:
@@ -214,6 +240,15 @@ services:
       SER_MODEL: ${SER_MODEL:-emo}
       HF_HUB_OFFLINE: '1'
       TRANSFORMERS_OFFLINE: '1'
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      OPENBLAS_NUM_THREADS: '1'
+      TORCH_NUM_THREADS: '2'
+      PYTORCH_CUDA_ALLOC_CONF: ${VOICE_PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}
+    cpus: 1.5
+    mem_reservation: 1536m
+    mem_limit: 4g
+    pids_limit: 160
     expose:
     - '8100'
     healthcheck:
@@ -279,6 +314,10 @@ services:
       VOICE_SYNC_RUN_ON_START: ${VOICE_SYNC_RUN_ON_START:-no}
       VOICE_SYNC_TIME: ${VOICE_SYNC_TIME:-02:00}
     image: ${VOICE_SYNC_IMAGE:?Set the existing sync image identity in .env}
+    cpus: 1.0
+    mem_reservation: 256m
+    mem_limit: 1536m
+    pids_limit: 128
     networks:
       default: null
     pull_policy: never
@@ -299,6 +338,10 @@ services:
         condition: service_started
         required: true
     image: ${VOICE_PROXY_IMAGE:?Set the tested existing nginx image identity in .env}
+    cpus: 0.5
+    mem_reservation: 64m
+    mem_limit: 256m
+    pids_limit: 64
     networks:
       default: null
     ports:
@@ -369,15 +412,56 @@ services:
     pull_policy: never
     restart: unless-stopped
     entrypoint: /runtime/llama-server
-    command: ["-m", "/weights/model.gguf", "--alias", "${VOICE_INKLING_MODEL:-inkling}", "-c", "81920", "-ngl", "999", "-np", "1", "-t", "4", "--host", "0.0.0.0", "--port", "8080", "--no-warmup", "--jinja"]
+    command:
+    - -m
+    - /weights/model.gguf
+    - --alias
+    - ${VOICE_INKLING_MODEL:-inkling}
+    - -c
+    - ${VOICE_INKLING_KV_POOL_TOKENS:-196608}
+    - -ngl
+    - '999'
+    - -np
+    - ${VOICE_INKLING_SLOTS:-4}
+    - --kv-unified
+    - --kv-unified-per-slot
+    - ${VOICE_INKLING_SLOT_CONTEXT_TOKENS:-81920}
+    - -ctk
+    - f16
+    - -ctv
+    - f16
+    - -fa
+    - auto
+    - --fit
+    - 'off'
+    - -b
+    - '2048'
+    - -ub
+    - '1024'
+    - --no-context-shift
+    - --cache-prompt
+    - --cache-idle-slots
+    - --cache-ram
+    - ${VOICE_INKLING_CACHE_RAM_MIB:-12288}
+    - -ctxcp
+    - ${VOICE_INKLING_CTX_CHECKPOINTS:-8}
+    - -t
+    - '4'
+    - --host
+    - 0.0.0.0
+    - --port
+    - '8080'
+    - --no-warmup
+    - --jinja
     user: "0:16582"
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     read_only: true
     tmpfs: [/tmp:size=256m]
-    cpus: 5
-    mem_limit: 26g
-    pids_limit: 200
+    cpus: 4.5
+    mem_reservation: 22g
+    mem_limit: 33g
+    pids_limit: 256
     deploy:
       resources:
         reservations:
@@ -427,6 +511,8 @@ services:
       timeout: 10s
     image: ${VOICE_RABBITMQ_IMAGE:?Set the tested existing rabbitmq image identity
       in .env}
+    cpus: 1.0
+    pids_limit: 256
     networks:
       default: null
     restart: unless-stopped
@@ -461,6 +547,10 @@ services:
     extra_hosts:
     - host.docker.internal:host-gateway
     image: ${VOICE_WEB_IMAGE:?Set the tested existing web image identity in .env}
+    cpus: 1.0
+    mem_reservation: 256m
+    mem_limit: 1g
+    pids_limit: 128
     networks:
       default: null
     restart: unless-stopped
@@ -516,13 +606,27 @@ services:
       VOICE_STAGING_DIR: /data/staging
       VOICE_WORKER_IDLE_SLEEP_SECONDS: ${VOICE_WORKER_IDLE_SLEEP_SECONDS:-1}
       VOICE_WORKER_PROCESSING_TIMEOUT_SECONDS: ${VOICE_WORKER_PROCESSING_TIMEOUT_SECONDS:-1800}
-      VOICE_WORKER_STALE_AFTER_SECONDS: ${VOICE_WORKER_STALE_AFTER_SECONDS:-1800}
+      VOICE_WORKER_REPORT_BATCH_SIZE: ${VOICE_WORKER_REPORT_BATCH_SIZE:-4}
+      VOICE_WORKER_STALE_AFTER_SECONDS: ${VOICE_WORKER_STALE_AFTER_SECONDS:-2100}
       VOICE_WORKER_STALE_MAX_ATTEMPTS: ${VOICE_WORKER_STALE_MAX_ATTEMPTS:-8}
       VOICE_WORKER_WATCHDOG_INTERVAL_SECONDS: ${VOICE_WORKER_WATCHDOG_INTERVAL_SECONDS:-60}
       VOICE_INKLING_REPORT_MAX_TOKENS: ${VOICE_INKLING_REPORT_MAX_TOKENS:-16384}
+      VOICE_INKLING_REPORT_TIMEOUT_SECONDS: ${VOICE_INKLING_REPORT_TIMEOUT_SECONDS:-600}
+      VOICE_INKLING_SLOTS: ${VOICE_INKLING_SLOTS:-4}
+      VOICE_INKLING_KV_POOL_TOKENS: ${VOICE_INKLING_KV_POOL_TOKENS:-196608}
+      VOICE_INKLING_SLOT_CONTEXT_TOKENS: ${VOICE_INKLING_SLOT_CONTEXT_TOKENS:-81920}
+      VOICE_INKLING_POOL_RESERVE_TOKENS: ${VOICE_INKLING_POOL_RESERVE_TOKENS:-4096}
+      VOICE_INKLING_CONTEXT_MARGIN_TOKENS: ${VOICE_INKLING_CONTEXT_MARGIN_TOKENS:-256}
+      VOICE_INKLING_MIN_OUTPUT_TOKENS: ${VOICE_INKLING_MIN_OUTPUT_TOKENS:-2048}
+      VOICE_INKLING_CACHE_PROMPT: ${VOICE_INKLING_CACHE_PROMPT:-yes}
+      VOICE_INKLING_UNAVAILABLE_WAIT_SECONDS: ${VOICE_INKLING_UNAVAILABLE_WAIT_SECONDS:-15}
     extra_hosts:
     - host.docker.internal:host-gateway
     image: ${VOICE_WORKER_IMAGE:?Set the existing worker image identity in .env}
+    cpus: 1.5
+    mem_reservation: 512m
+    mem_limit: 2g
+    pids_limit: 160
     networks:
       default: null
     pull_policy: never

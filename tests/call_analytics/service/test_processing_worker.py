@@ -7,15 +7,24 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from call_analytics.service import CallProcessingService, ProcessingWorker
-from call_analytics.service.ports import CallProcessingPipeline, RecordingWorkspace
+from call_analytics.service.ports import (
+    CallProcessingPipeline,
+    RecordingWorkspace,
+    ReportGenerator,
+    ReportGeneratorError,
+)
 from domain import (
     AudioBlob,
     CallProcessingJob,
     CallRecording,
+    CallReport,
     ChannelLayout,
+    DiarizedTranscript,
+    EmotionAnalysis,
     JobStage,
     JobStatus,
     RecordingId,
+    Transcript,
 )
 from tests.call_analytics.service.conftest import FakeRecordingSource
 from tests.fixtures.in_memory import (
@@ -378,3 +387,174 @@ async def test_worker_acknowledges_skipped_empty_job() -> None:
     assert processed is True
     assert queue.acked == (RID.value,)
     assert queue.rejected == ()
+
+
+async def test_worker_marks_running_job_failed_on_unexpected_exception_without_stall() -> None:
+    queue = InMemoryProcessingQueue()
+    jobs = InMemoryJobRepository()
+    running = CallProcessingJob.create(RID.value, RID, NOW).start_stage(JobStage.TRANSCRIBE)
+    await jobs.save(running)
+    await queue.publish(RID)
+    worker = ProcessingWorker(
+        queue=queue,
+        pipeline=FailingPipeline(),
+        jobs=jobs,
+        requeue_failed=False,
+    )
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await worker.run_once()
+
+    stored = await jobs.get(RID.value)
+    assert stored is not None
+    assert stored.status is JobStatus.FAILED
+    assert stored.last_error is not None
+    assert stored.last_error[0] == "UNEXPECTED"
+    assert queue.rejected == ((RID.value, False),)
+
+
+async def test_run_batch_serializes_speech_phase_and_parallelizes_report_phase() -> None:
+    events: list[str] = []
+    active_reports = 0
+    peak_reports = 0
+
+    class CoordinatedReportGenerator(ReportGenerator):
+        async def generate(
+            self,
+            transcript: Transcript,
+            diarized: DiarizedTranscript,
+            emotions: EmotionAnalysis,
+        ) -> CallReport:
+            nonlocal active_reports, peak_reports
+            del diarized, emotions
+            rid = transcript.recording_id.value
+            events.append(f"report_start:{rid}")
+            active_reports += 1
+            peak_reports = max(peak_reports, active_reports)
+            try:
+                await asyncio.sleep(0.02)
+                if rid == "call-overflow":
+                    raise ReportGeneratorError.context_overflow("exceeded 81920")
+                return CallReport(
+                    recording_id=transcript.recording_id,
+                    summary="ok",
+                    key_points=(),
+                    generated_at=NOW,
+                )
+            finally:
+                active_reports -= 1
+                events.append(f"report_end:{rid}")
+
+    class RecordingTranscriber(NoopTranscriber):
+        async def transcribe(self, recording_id: RecordingId, audio: AudioBlob) -> Transcript:
+            events.append(f"asr:{recording_id.value}")
+            return await super().transcribe(recording_id, audio)
+
+    rid_ok = RecordingId("call-ok")
+    rid_overflow = RecordingId("call-overflow")
+    queue = InMemoryProcessingQueue()
+    jobs = InMemoryJobRepository()
+    artifacts = InMemoryArtifactStore()
+    pipeline = CallProcessingService(
+        source=FakeRecordingSource(
+            {
+                rid_ok.value: AudioBlob(data=b"x", codec="wav", layout=ChannelLayout.MONO),
+                rid_overflow.value: AudioBlob(data=b"y", codec="wav", layout=ChannelLayout.MONO),
+            }
+        ),
+        transcriber=RecordingTranscriber(),
+        diarizer=NoopDiarizer(),
+        emotion_recognizer=NoopEmotionRecognizer(),
+        report_generator=CoordinatedReportGenerator(),
+        jobs=jobs,
+        artifacts=artifacts,
+        clock=lambda: NOW,
+    )
+    for idx, rid in enumerate((rid_ok, rid_overflow)):
+        rec = CallRecording(
+            id=rid,
+            started_at=NOW - timedelta(minutes=idx),
+            duration=timedelta(minutes=1),
+            channel_layout=ChannelLayout.MONO,
+        )
+        await pipeline.enqueue(rec)
+        await queue.publish(rid, started_at=rec.started_at)
+
+    worker = ProcessingWorker(
+        queue=queue,
+        pipeline=pipeline,
+        jobs=jobs,
+        requeue_failed=False,
+        report_batch_size=2,
+    )
+
+    processed = await worker.run_batch()
+
+    assert processed is True
+    assert peak_reports == 2
+    first_report_idx = next(i for i, e in enumerate(events) if e.startswith("report_start:"))
+    asr_indices = [i for i, e in enumerate(events) if e.startswith("asr:")]
+    assert len(asr_indices) == 2
+    assert max(asr_indices) < first_report_idx
+
+    ok_job = await jobs.get(rid_ok.value)
+    overflow_job = await jobs.get(rid_overflow.value)
+    assert ok_job is not None and ok_job.status is JobStatus.DONE
+    assert overflow_job is not None and overflow_job.status is JobStatus.FAILED
+    assert overflow_job.last_error is not None
+    assert overflow_job.last_error[0] == "CONTEXT_OVERFLOW"
+    assert queue.acked == (rid_ok.value,)
+    assert queue.rejected == ((rid_overflow.value, False),)
+
+
+async def test_run_batch_prevents_double_claim_on_duplicate_queue_messages() -> None:
+    report_calls: list[str] = []
+
+    class CountingReportGenerator(NoopReportGenerator):
+        async def generate(
+            self,
+            transcript: Transcript,
+            diarized: DiarizedTranscript,
+            emotions: EmotionAnalysis,
+        ) -> CallReport:
+            report_calls.append(transcript.recording_id.value)
+            return await super().generate(transcript, diarized, emotions)
+
+    queue = InMemoryProcessingQueue()
+    jobs = InMemoryJobRepository()
+    artifacts = InMemoryArtifactStore()
+    pipeline = CallProcessingService(
+        source=FakeRecordingSource(
+            {RID.value: AudioBlob(data=b"x", codec="wav", layout=ChannelLayout.MONO)}
+        ),
+        transcriber=NoopTranscriber(),
+        diarizer=NoopDiarizer(),
+        emotion_recognizer=NoopEmotionRecognizer(),
+        report_generator=CountingReportGenerator(generated_at=NOW),
+        jobs=jobs,
+        artifacts=artifacts,
+        clock=lambda: NOW,
+    )
+    recording = CallRecording(
+        id=RID,
+        started_at=NOW,
+        duration=timedelta(minutes=1),
+        channel_layout=ChannelLayout.MONO,
+    )
+    await pipeline.enqueue(recording)
+    await queue.publish(RID, started_at=NOW)
+    await queue.publish(RID, started_at=NOW)
+
+    worker = ProcessingWorker(
+        queue=queue,
+        pipeline=pipeline,
+        jobs=jobs,
+        requeue_failed=False,
+        report_batch_size=2,
+    )
+
+    assert await worker.run_batch() is True
+    assert report_calls == [RID.value]
+    assert await worker.run_batch() is True
+    assert report_calls == [RID.value]
+    assert queue.acked == (RID.value, RID.value)

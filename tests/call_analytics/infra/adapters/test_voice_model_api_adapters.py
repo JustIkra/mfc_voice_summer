@@ -14,10 +14,12 @@ from call_analytics.infra.adapters.model_api import (
     VoiceModelEmotionRecognizer,
     VoiceModelTranscriber,
 )
+from call_analytics.infra.http import HttpStatusError
 from call_analytics.service.ports import (
     ModelAudio,
     ModelAudioStager,
     SpeakerDiarizerError,
+    TranscriberError,
 )
 from domain import (
     AudioBlob,
@@ -353,3 +355,57 @@ async def test_emotion_recognizer_preserves_dusha_classes_and_probability_mass(
     assert segment.score == 0.6
     assert {key.name.lower(): score for key, score in segment.scores.items()} == distribution
     assert sum(segment.scores.values()) == pytest.approx(1.0)
+
+
+async def test_transcriber_maps_http_4xx_to_invalid_format_and_504_to_timeout() -> None:
+    async def bad_request_post(url: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
+        del url, payload, timeout
+        raise HttpStatusError(422, "unprocessable audio")
+
+    transcriber_422 = VoiceModelTranscriber(
+        base_url="http://asr.local",
+        post_json=bad_request_post,
+        audio_stager=FakeAudioStager(),
+    )
+    with pytest.raises(TranscriberError) as err_422:
+        await transcriber_422.transcribe(
+            RID, AudioBlob(data=b"x", codec="wav", layout=ChannelLayout.MONO)
+        )
+    assert err_422.value.kind is TranscriberError.Kind.INVALID_FORMAT
+
+    async def gateway_timeout_post(
+        url: str, payload: dict[str, Any], timeout: int
+    ) -> dict[str, Any]:
+        del url, payload, timeout
+        raise HttpStatusError(504, "gateway timeout")
+
+    transcriber_504 = VoiceModelTranscriber(
+        base_url="http://asr.local",
+        post_json=gateway_timeout_post,
+        audio_stager=FakeAudioStager(),
+    )
+    with pytest.raises(TranscriberError) as err_504:
+        await transcriber_504.transcribe(
+            RID, AudioBlob(data=b"x", codec="wav", layout=ChannelLayout.MONO)
+        )
+    assert err_504.value.kind is TranscriberError.Kind.TIMEOUT
+
+
+async def test_mounted_directory_audio_stager_skips_rewrite_only_when_bytes_match(
+    tmp_path,
+) -> None:
+    stager = MountedDirectoryAudioStager(host_directory=tmp_path, model_directory="/data/staging")
+    left_channel = AudioBlob(data=b"channel-0-wav", codec="wav", layout=ChannelLayout.MONO)
+    right_channel = AudioBlob(data=b"channel-1-wav", codec="wav", layout=ChannelLayout.MONO)
+
+    first = await stager.stage(RID, left_channel)
+    key = hashlib.sha256(RID.value.encode()).hexdigest()
+    target = tmp_path / "jobs" / key / "model.wav"
+    inode_before = target.stat().st_ino
+
+    second = await stager.stage(RID, left_channel)
+    assert first == second
+    assert target.stat().st_ino == inode_before
+
+    await stager.stage(RID, right_channel)
+    assert target.read_bytes() == b"channel-1-wav"

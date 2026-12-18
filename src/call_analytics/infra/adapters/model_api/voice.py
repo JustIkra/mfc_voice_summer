@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import contextlib
 import urllib.error
 from typing import Any
 
-from call_analytics.infra.http import PostJson, urllib_post_json
+from call_analytics.infra.http import (
+    HttpStatusError,
+    PostJson,
+    parse_http_error_metadata,
+    urllib_post_json,
+)
 from call_analytics.service.ports import (
     EmotionRecognizer,
     EmotionRecognizerError,
@@ -28,6 +34,17 @@ from domain import (
     TranscriptWord,
 )
 from domain.transcript import clean_transcript
+
+
+def _extract_http_status(error: HttpStatusError | urllib.error.HTTPError) -> tuple[int, str]:
+    if isinstance(error, HttpStatusError):
+        return error.status, str(error)
+    body = b""
+    with contextlib.suppress(OSError):
+        body = error.read(16_384)
+    error_type, _, _ = parse_http_error_metadata(body)
+    detail = error_type or error.reason or "request failed"
+    return int(error.code), f"HTTP {error.code}: {detail}"
 
 
 class _VoiceModelClient:
@@ -63,7 +80,18 @@ class VoiceModelTranscriber(_VoiceModelClient, Transcriber):
             raise TranscriberError.invalid_format(str(error)) from error
         except TimeoutError as error:
             raise TranscriberError.timeout(str(error)) from error
+        except (HttpStatusError, urllib.error.HTTPError) as error:
+            status, detail = _extract_http_status(error)
+            if status in {408, 504}:
+                raise TranscriberError.timeout(detail) from error
+            if 400 <= status < 500:
+                raise TranscriberError.invalid_format(detail) from error
+            if status in {502, 503}:
+                raise TranscriberError.connection(detail) from error
+            raise TranscriberError.unexpected(detail) from error
         except urllib.error.URLError as error:
+            if isinstance(error.reason, TimeoutError):
+                raise TranscriberError.timeout(str(error.reason)) from error
             raise TranscriberError.connection(str(error)) from error
 
         segments = tuple(self._segment(item) for item in payload.get("segments", ()))
@@ -105,7 +133,18 @@ class VoiceModelDiarizer(_VoiceModelClient, SpeakerDiarizer):
             raise SpeakerDiarizerError.invalid_format(str(error)) from error
         except TimeoutError as error:
             raise SpeakerDiarizerError.timeout(str(error)) from error
+        except (HttpStatusError, urllib.error.HTTPError) as error:
+            status, detail = _extract_http_status(error)
+            if status in {408, 504}:
+                raise SpeakerDiarizerError.timeout(detail) from error
+            if 400 <= status < 500:
+                raise SpeakerDiarizerError.invalid_format(detail) from error
+            if status in {502, 503}:
+                raise SpeakerDiarizerError.connection(detail) from error
+            raise SpeakerDiarizerError.unexpected(detail) from error
         except urllib.error.URLError as error:
+            if isinstance(error.reason, TimeoutError):
+                raise SpeakerDiarizerError.timeout(str(error.reason)) from error
             raise SpeakerDiarizerError.connection(str(error)) from error
 
         return DiarizedTranscript(
@@ -148,7 +187,18 @@ class VoiceModelEmotionRecognizer(_VoiceModelClient, EmotionRecognizer):
             raise EmotionRecognizerError.invalid_format(str(error)) from error
         except TimeoutError as error:
             raise EmotionRecognizerError.timeout(str(error)) from error
+        except (HttpStatusError, urllib.error.HTTPError) as error:
+            status, detail = _extract_http_status(error)
+            if status in {408, 504}:
+                raise EmotionRecognizerError.timeout(detail) from error
+            if 400 <= status < 500:
+                raise EmotionRecognizerError.invalid_format(detail) from error
+            if status in {502, 503}:
+                raise EmotionRecognizerError.connection(detail) from error
+            raise EmotionRecognizerError.unexpected(detail) from error
         except urllib.error.URLError as error:
+            if isinstance(error.reason, TimeoutError):
+                raise EmotionRecognizerError.timeout(str(error.reason)) from error
             raise EmotionRecognizerError.connection(str(error)) from error
 
         return EmotionAnalysis(

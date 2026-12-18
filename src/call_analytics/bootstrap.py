@@ -34,6 +34,8 @@ from call_analytics.infra.adapters.sqlite import (
     SqliteSyncRunRepository,
 )
 from call_analytics.infra.adapters.transient import FilesystemRecordingWorkspace
+from call_analytics.infra.http import http_post_json
+from call_analytics.infra.inkling_guard import InklingContextGuard
 from call_analytics.report_view import render_legacy_report_pdf
 from call_analytics.service import (
     CallProcessingService,
@@ -79,6 +81,14 @@ class AppSettings:
     inkling_model: str = "inkling"
     inkling_report_timeout_seconds: int = 600
     inkling_report_max_tokens: int = 16384
+    inkling_slots: int = 4
+    inkling_kv_pool_tokens: int = 196608
+    inkling_slot_context_tokens: int = 81920
+    inkling_pool_reserve_tokens: int = 4096
+    inkling_context_margin_tokens: int = 256
+    inkling_min_output_tokens: int = 2048
+    inkling_cache_prompt: bool = True
+    inkling_unavailable_wait_seconds: float = 15.0
     container_staging_dir: str = "/data/staging"
     rabbitmq_url: str | None = None
     rabbitmq_queue_name: str = "voice.recordings"
@@ -95,6 +105,7 @@ class AppSettings:
     sync_batch_limit: int = 3000
     worker_processing_timeout_seconds: float = 1800.0
     worker_max_stage_attempts: int = 8
+    worker_report_batch_size: int = 4
     sync_enabled: bool = False
     sync_run_on_start: bool = False
 
@@ -120,6 +131,20 @@ class AppSettings:
                 os.getenv("VOICE_INKLING_REPORT_TIMEOUT_SECONDS", "600")
             ),
             inkling_report_max_tokens=int(os.getenv("VOICE_INKLING_REPORT_MAX_TOKENS", "16384")),
+            inkling_slots=_positive_int("VOICE_INKLING_SLOTS", 4),
+            inkling_kv_pool_tokens=_positive_int("VOICE_INKLING_KV_POOL_TOKENS", 196608),
+            inkling_slot_context_tokens=_positive_int("VOICE_INKLING_SLOT_CONTEXT_TOKENS", 81920),
+            inkling_pool_reserve_tokens=_non_negative_int(
+                "VOICE_INKLING_POOL_RESERVE_TOKENS", 4096
+            ),
+            inkling_context_margin_tokens=_non_negative_int(
+                "VOICE_INKLING_CONTEXT_MARGIN_TOKENS", 256
+            ),
+            inkling_min_output_tokens=_positive_int("VOICE_INKLING_MIN_OUTPUT_TOKENS", 2048),
+            inkling_cache_prompt=_env_bool("VOICE_INKLING_CACHE_PROMPT", True),
+            inkling_unavailable_wait_seconds=float(
+                os.getenv("VOICE_INKLING_UNAVAILABLE_WAIT_SECONDS", "15")
+            ),
             container_staging_dir=os.getenv(
                 "VOICE_CONTAINER_STAGING_DIR",
                 "/data/staging",
@@ -156,6 +181,7 @@ class AppSettings:
                 os.getenv("VOICE_WORKER_PROCESSING_TIMEOUT_SECONDS", "1800")
             ),
             worker_max_stage_attempts=_positive_int("VOICE_WORKER_STALE_MAX_ATTEMPTS", 8),
+            worker_report_batch_size=_positive_int("VOICE_WORKER_REPORT_BATCH_SIZE", 4),
             sync_enabled=_env_bool("VOICE_SYNC_ENABLED", False),
             sync_run_on_start=_env_bool("VOICE_SYNC_RUN_ON_START", False),
         )
@@ -302,6 +328,23 @@ class ApplicationFactory:
         return self._web
 
     @cached_property
+    def inkling_guard(self) -> InklingContextGuard:
+        settings = self.settings
+        return InklingContextGuard(
+            base_url=settings.inkling_base_url,
+            slots=settings.inkling_slots,
+            kv_pool_tokens=settings.inkling_kv_pool_tokens,
+            slot_context_tokens=settings.inkling_slot_context_tokens,
+            pool_reserve_tokens=settings.inkling_pool_reserve_tokens,
+            margin_tokens=settings.inkling_context_margin_tokens,
+            min_output_tokens=settings.inkling_min_output_tokens,
+            default_max_tokens=settings.inkling_report_max_tokens,
+            cache_prompt=settings.inkling_cache_prompt,
+            force_cache_prompt=True,
+            unavailable_wait_seconds=settings.inkling_unavailable_wait_seconds,
+        )
+
+    @cached_property
     def _worker(self) -> WorkerApplication:
         settings = self.settings
         source = RecoveringRecordingSource(
@@ -314,12 +357,26 @@ class ApplicationFactory:
         stager = MountedDirectoryAudioStager(
             host_directory=settings.staging_dir, model_directory=settings.container_staging_dir
         )
-        asr = VoiceModelTranscriber(base_url=settings.asr_url, audio_stager=stager)
-        ser = VoiceModelEmotionRecognizer(base_url=settings.emotion_url, audio_stager=stager)
+        asr = VoiceModelTranscriber(
+            base_url=settings.asr_url,
+            audio_stager=stager,
+            post_json=http_post_json,
+        )
+        diarizer = VoiceModelDiarizer(
+            base_url=settings.diarization_url,
+            audio_stager=stager,
+            post_json=http_post_json,
+        )
+        ser = VoiceModelEmotionRecognizer(
+            base_url=settings.emotion_url,
+            audio_stager=stager,
+            post_json=http_post_json,
+        )
+        guard = self.inkling_guard
         pipeline = CallProcessingService(
             source=source,
             transcriber=asr,
-            diarizer=VoiceModelDiarizer(base_url=settings.diarization_url, audio_stager=stager),
+            diarizer=diarizer,
             emotion_recognizer=ser,
             stereo=StereoProcessingPorts(
                 StereoTranscriber(asr),
@@ -330,6 +387,7 @@ class ApplicationFactory:
                     model=settings.inkling_model,
                     clock=lambda: datetime.now(MSK),
                     assembler=StereoDialogueAssembler(),
+                    post_json=guard,
                     timeout_seconds=settings.inkling_report_timeout_seconds,
                     max_tokens=settings.inkling_report_max_tokens,
                 ),
@@ -339,6 +397,7 @@ class ApplicationFactory:
                 model=settings.inkling_model,
                 clock=lambda: datetime.now(MSK),
                 assembler=DialogueAssembler(),
+                post_json=guard,
                 timeout_seconds=settings.inkling_report_timeout_seconds,
                 max_tokens=settings.inkling_report_max_tokens,
             ),
@@ -365,6 +424,7 @@ class ApplicationFactory:
             workspace=self.recording_workspace,
             processing_timeout_seconds=settings.worker_processing_timeout_seconds,
             max_stage_attempts=settings.worker_max_stage_attempts,
+            report_batch_size=settings.worker_report_batch_size,
         )
         return WorkerApplication(
             settings,
@@ -478,6 +538,13 @@ def _positive_int(name: str, default: int) -> int:
     value = int(os.getenv(name, str(default)))
     if value < 1:
         raise ValueError(f"{name} must be positive, got {value!r}")
+    return value
+
+
+def _non_negative_int(name: str, default: int) -> int:
+    value = int(os.getenv(name, str(default)))
+    if value < 0:
+        raise ValueError(f"{name} must be >= 0, got {value!r}")
     return value
 
 

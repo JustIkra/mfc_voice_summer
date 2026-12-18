@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 
 from call_analytics.service.ports import (
@@ -12,7 +13,15 @@ from call_analytics.service.ports import (
     ProcessingQueue,
     RecordingWorkspace,
 )
-from domain import JobStatus, RecordingId
+from domain import CallProcessingJob, JobStage, JobStatus, RecordingId
+
+_TERMINAL_ACK_STATUSES = frozenset(
+    {
+        JobStatus.DONE,
+        JobStatus.CANCELED,
+        JobStatus.SKIPPED_EMPTY,
+    }
+)
 
 
 class ProcessingWorker:
@@ -27,7 +36,10 @@ class ProcessingWorker:
         workspace: RecordingWorkspace | None = None,
         processing_timeout_seconds: float | None = None,
         max_stage_attempts: int = 8,
+        report_batch_size: int = 1,
     ) -> None:
+        if report_batch_size < 1:
+            raise ValueError(f"report_batch_size must be >= 1, got {report_batch_size}")
         self._queue = queue
         self._pipeline = pipeline
         self._jobs = jobs
@@ -38,65 +50,329 @@ class ProcessingWorker:
         self._workspace = workspace
         self._processing_timeout_seconds = processing_timeout_seconds
         self._max_stage_attempts = max_stage_attempts
+        self._report_batch_size = report_batch_size
+        self._claim_lock = asyncio.Lock()
+        self._claimed: set[str] = set()
 
     @property
     def requeue_failed(self) -> bool:
         return self._requeue_failed
 
+    @property
+    def report_batch_size(self) -> int:
+        return self._report_batch_size
+
     async def run_once(self) -> bool:
         message = await self._queue.get()
         if message is None:
-            now = self._monotonic()
-            if now < self._next_pending_reconcile_at:
-                return False
-            self._next_pending_reconcile_at = now + self._pending_reconcile_interval_seconds
-            for job in await self._jobs.list_by_status(JobStatus.PENDING):
-                await self._queue.publish(job.recording_id, started_at=job.call_started_at)
+            await self._reconcile_pending_if_due()
             return False
 
         try:
-            recording_id = await self._select_recording(message)
+            recording_id = await self._claim_recording(message)
         except Exception:
             await self._queue.reject(message, requeue=True)
             raise
 
+        if recording_id is None:
+            await self._queue.reject(message, requeue=True)
+            return True
+
         try:
-            processing = self._pipeline.process(recording_id)
-            if self._processing_timeout_seconds is None:
-                job = await processing
-            else:
-                job = await asyncio.wait_for(
-                    processing,
-                    timeout=self._processing_timeout_seconds,
+            deadline = self._make_deadline()
+            try:
+                job = await self._await_with_deadline(
+                    self._pipeline.process(recording_id),
+                    deadline,
                 )
+            except TimeoutError:
+                await self._retry_timed_out(message, recording_id)
+                return True
+            except Exception as error:
+                await self._handle_unexpected_error(message, recording_id, error)
+                raise
+            await self._settle_job_delivery(message, job)
+            return True
+        finally:
+            await self._release_claim(recording_id)
+
+    async def run_batch(self, batch_size: int | None = None) -> bool:
+        target = self._report_batch_size if batch_size is None else batch_size
+        if target <= 1:
+            return await self.run_once()
+
+        first = await self._queue.get()
+        if first is None:
+            await self._reconcile_pending_if_due()
+            return False
+
+        popped: list[ProcessingMessage] = [first]
+        for _ in range(target - 1):
+            extra = await self._queue.get()
+            if extra is None:
+                break
+            popped.append(extra)
+
+        claimed_items: list[tuple[ProcessingMessage, RecordingId]] = []
+        deferred_duplicates: list[ProcessingMessage] = []
+
+        try:
+            for index, message in enumerate(popped):
+                try:
+                    recording_id = await self._claim_recording(message)
+                except Exception:
+                    for unhandled in popped[index:]:
+                        await self._queue.reject(unhandled, requeue=True)
+                    for prev_msg, _ in claimed_items:
+                        await self._queue.reject(prev_msg, requeue=True)
+                    claimed_items.clear()
+                    raise
+                if recording_id is None:
+                    deferred_duplicates.append(message)
+                else:
+                    claimed_items.append((message, recording_id))
+
+            if not claimed_items:
+                return True
+
+            unexpected_errors: list[Exception] = []
+            report_ready: list[tuple[ProcessingMessage, RecordingId, str, float | None]] = []
+
+            for message, recording_id in claimed_items:
+                deadline = self._make_deadline()
+                job = await self._jobs.get(recording_id.value)
+                if job is None:
+                    err = await self._process_full_item(message, recording_id, deadline)
+                    if err is not None:
+                        unexpected_errors.append(err)
+                    continue
+
+                settled = False
+                while job.status is JobStatus.PENDING:
+                    stage = job.next_stage()
+                    if stage is None or stage is JobStage.REPORT:
+                        break
+                    try:
+                        job = await self._await_with_deadline(
+                            self._pipeline.run_next_stage(job.id),
+                            deadline,
+                        )
+                    except TimeoutError:
+                        await self._retry_timed_out(message, recording_id)
+                        settled = True
+                        break
+                    except Exception as error:
+                        await self._handle_unexpected_error(message, recording_id, error)
+                        unexpected_errors.append(error)
+                        settled = True
+                        break
+
+                if settled:
+                    continue
+
+                if job.status is JobStatus.PENDING and job.next_stage() is JobStage.REPORT:
+                    report_ready.append((message, recording_id, job.id, deadline))
+                else:
+                    await self._settle_job_delivery(message, job)
+
+            if report_ready:
+                report_deadline = self._make_deadline()
+                results = await asyncio.gather(
+                    *(
+                        self._run_remaining_stages(message, recording_id, job_id, report_deadline)
+                        for message, recording_id, job_id, _ in report_ready
+                    ),
+                    return_exceptions=True,
+                )
+                for result in results:
+                    if isinstance(result, Exception):
+                        unexpected_errors.append(result)
+                    elif isinstance(result, BaseException):
+                        raise result
+
+            if unexpected_errors:
+                raise unexpected_errors[0]
+            return True
+        finally:
+            for _, recording_id in claimed_items:
+                await self._release_claim(recording_id)
+            for duplicate in deferred_duplicates:
+                await self._queue.reject(duplicate, requeue=True)
+
+    async def _process_full_item(
+        self,
+        message: ProcessingMessage,
+        recording_id: RecordingId,
+        deadline: float | None,
+    ) -> Exception | None:
+        try:
+            job = await self._await_with_deadline(
+                self._pipeline.process(recording_id),
+                deadline,
+            )
         except TimeoutError:
             await self._retry_timed_out(message, recording_id)
-            return True
-        except Exception:
-            if self._workspace is not None:
-                await self._workspace.clear(recording_id)
-            await self._queue.reject(message, requeue=self._requeue_failed)
+            return None
+        except Exception as error:
+            await self._handle_unexpected_error(message, recording_id, error)
+            return error
+        await self._settle_job_delivery(message, job)
+        return None
+
+    async def _run_remaining_stages(
+        self,
+        message: ProcessingMessage,
+        recording_id: RecordingId,
+        job_id: str,
+        deadline: float | None,
+    ) -> None:
+        try:
+            job = await self._jobs.get(job_id)
+            if job is None:
+                job = await self._await_with_deadline(
+                    self._pipeline.process(recording_id),
+                    deadline,
+                )
+            else:
+                while job.status is JobStatus.PENDING and job.next_stage() is not None:
+                    job = await self._await_with_deadline(
+                        self._pipeline.run_next_stage(job.id),
+                        deadline,
+                    )
+                    if job.status is JobStatus.FAILED:
+                        break
+        except TimeoutError:
+            await self._retry_timed_out(message, recording_id)
+            return
+        except Exception as error:
+            await self._handle_unexpected_error(message, recording_id, error)
             raise
-        if job.status in {JobStatus.DONE, JobStatus.CANCELED, JobStatus.SKIPPED_EMPTY}:
+        await self._settle_job_delivery(message, job)
+
+    async def _settle_job_delivery(
+        self,
+        message: ProcessingMessage,
+        job: CallProcessingJob,
+    ) -> None:
+        if job.status in _TERMINAL_ACK_STATUSES:
             await self._queue.ack(message)
         else:
             await self._queue.reject(message, requeue=self._requeue_failed)
-        return True
+
+    def _make_deadline(self) -> float | None:
+        if self._processing_timeout_seconds is None:
+            return None
+        return self._monotonic() + self._processing_timeout_seconds
+
+    async def _await_with_deadline(
+        self,
+        coro: Awaitable[CallProcessingJob],
+        deadline: float | None,
+    ) -> CallProcessingJob:
+        if deadline is None:
+            return await coro
+        remaining = deadline - self._monotonic()
+        if remaining <= 0:
+            coro_close = getattr(coro, "close", None)
+            if callable(coro_close):
+                coro_close()
+            raise TimeoutError("processing stage timed out")
+        return await asyncio.wait_for(coro, timeout=remaining)
+
+    async def _reconcile_pending_if_due(self) -> None:
+        now = self._monotonic()
+        if now < self._next_pending_reconcile_at:
+            return
+        self._next_pending_reconcile_at = now + self._pending_reconcile_interval_seconds
+        for job in await self._jobs.list_by_status(JobStatus.PENDING):
+            await self._queue.publish(job.recording_id, started_at=job.call_started_at)
+
+    async def _claim_recording(self, message: ProcessingMessage) -> RecordingId | None:
+        async with self._claim_lock:
+            selected = await self._select_unclaimed_recording(message)
+            if selected is None:
+                return None
+            self._claimed.add(selected.value)
+            return selected
+
+    async def _release_claim(self, recording_id: RecordingId) -> None:
+        async with self._claim_lock:
+            self._claimed.discard(recording_id.value)
 
     async def _select_recording(self, message: ProcessingMessage) -> RecordingId:
-        original = await self._jobs.get(message.recording_id.value)
+        selected = await self._select_unclaimed_recording(message)
+        return selected if selected is not None else message.recording_id
+
+    async def _select_unclaimed_recording(self, message: ProcessingMessage) -> RecordingId | None:
+        msg_id = message.recording_id.value
+        already_claimed = msg_id in self._claimed
+        original = await self._jobs.get(msg_id)
         if original is None or original.status is not JobStatus.PENDING:
+            if already_claimed:
+                return None
             return message.recording_id
-        newest = await self._jobs.newest_pending()
-        if newest is None or newest.recording_id == message.recording_id:
+
+        newest = await self._newest_unclaimed_pending()
+        if newest is None:
+            if already_claimed:
+                return None
             return message.recording_id
-        original = await self._jobs.get(message.recording_id.value)
-        if original is not None and original.status is JobStatus.PENDING:
-            await self._queue.publish(
-                original.recording_id,
-                started_at=original.call_started_at or message.started_at,
-            )
+
+        if newest.recording_id == message.recording_id:
+            return message.recording_id
+
+        if not already_claimed:
+            refreshed = await self._jobs.get(msg_id)
+            if refreshed is not None and refreshed.status is JobStatus.PENDING:
+                await self._queue.publish(
+                    refreshed.recording_id,
+                    started_at=refreshed.call_started_at or message.started_at,
+                )
         return newest.recording_id
+
+    async def _newest_unclaimed_pending(self) -> CallProcessingJob | None:
+        if not self._claimed:
+            return await self._jobs.newest_pending()
+        pending = await self._jobs.list_by_status(JobStatus.PENDING)
+        return max(
+            (job for job in pending if job.recording_id.value not in self._claimed),
+            key=lambda job: (job.call_started_at or job.created_at, job.recording_id.value),
+            default=None,
+        )
+
+    async def _handle_unexpected_error(
+        self,
+        message: ProcessingMessage,
+        recording_id: RecordingId,
+        error: Exception,
+    ) -> None:
+        requeue = self._requeue_failed
+        with contextlib.suppress(Exception):
+            job = await self._jobs.get(recording_id.value)
+            if job is not None and job.status is JobStatus.RUNNING:
+                stage = job.next_stage()
+                attempts = (
+                    job.attempts.get(stage, 0) if stage is not None else self._max_stage_attempts
+                )
+                if (
+                    not self._requeue_failed
+                    or stage is None
+                    or attempts >= self._max_stage_attempts
+                ):
+                    requeue = False
+                    if stage is not None:
+                        await self._jobs.save(
+                            job.fail_stage(
+                                stage,
+                                "UNEXPECTED",
+                                f"unexpected processing error: {type(error).__name__}",
+                            )
+                        )
+                else:
+                    await self._jobs.save(job.recover_interrupted())
+        if self._workspace is not None:
+            await self._workspace.clear(recording_id)
+        await self._queue.reject(message, requeue=requeue)
 
     async def _retry_timed_out(self, message: ProcessingMessage, recording_id: RecordingId) -> None:
         job = await self._jobs.get(recording_id.value)

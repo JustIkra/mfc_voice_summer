@@ -33,12 +33,26 @@ def test_single_inkling_runtime_on_gpu_for_all_reports() -> None:
     server = services["inkling-api"]
     assert server["entrypoint"] == "/runtime/llama-server"
     command = server["command"]
-    assert command[command.index("-c") + 1] == "81920"
+    assert command[command.index("-c") + 1] == "${VOICE_INKLING_KV_POOL_TOKENS:-196608}"
     assert command[command.index("-ngl") + 1] == "999"
+    assert command[command.index("-np") + 1] == "${VOICE_INKLING_SLOTS:-4}"
+    assert "--kv-unified" in command
+    assert (
+        command[command.index("--kv-unified-per-slot") + 1]
+        == "${VOICE_INKLING_SLOT_CONTEXT_TOKENS:-81920}"
+    )
+    assert "--no-context-shift" in command
+    assert "--cache-prompt" in command
+    assert "--cache-idle-slots" in command
     assert server["deploy"]["resources"]["reservations"]["devices"][0]["device_ids"] == ["0"]
     assert services["worker"]["depends_on"]["inkling-api"]["condition"] == "service_healthy"
     assert (
         services["worker"]["environment"]["VOICE_INKLING_BASE_URL"] == "http://inkling-api:8080/v1"
     )
-    assert AppSettings().inkling_model == "inkling"
-    assert AppSettings().inkling_report_max_tokens == 16384
+    settings = AppSettings()
+    assert settings.inkling_model == "inkling"
+    assert settings.inkling_report_max_tokens == 16384
+    assert settings.inkling_slots == 4
+    assert settings.inkling_kv_pool_tokens == 196608
+    assert settings.inkling_slot_context_tokens == 81920
+    assert settings.worker_report_batch_size == 4

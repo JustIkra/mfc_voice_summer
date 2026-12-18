@@ -165,3 +165,21 @@ async def test_done_recordings_are_listed_newest_first(tmp_path: Path) -> None:
     recordings = await repository.list_done_recordings()
 
     assert [item.id.value for item in recordings] == ["cdr:new", RID.value]
+
+
+@pytest.mark.parametrize("error_kind", ["CONTEXT_OVERFLOW", "INVALID_REQUEST", "UNEXPECTED"])
+async def test_context_overflow_and_invalid_request_are_not_retryable(
+    tmp_path: Path, error_kind: str
+) -> None:
+    repository = _repository(tmp_path)
+    recording = _recording()
+    job = CallProcessingJob.create(recording.id.value, recording.id, NOW)
+    await repository.register(recording, job)
+    failed = job.start_stage(JobStage.TRANSCRIBE).fail_stage(
+        JobStage.TRANSCRIBE,
+        error_kind,
+        "terminal report failure",
+    )
+    await repository.save(failed)
+
+    assert list(await repository.list_retryable(max_attempts=5)) == []

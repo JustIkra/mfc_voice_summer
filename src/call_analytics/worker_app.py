@@ -29,13 +29,16 @@ async def run_worker() -> None:
     if cleared:
         LOGGER.warning("cleared %s stale recording workspaces", cleared)
     watchdog_interval = float(os.getenv("VOICE_WORKER_WATCHDOG_INTERVAL_SECONDS", "60"))
-    stale_after = float(os.getenv("VOICE_WORKER_STALE_AFTER_SECONDS", "1800"))
+    stale_after = float(os.getenv("VOICE_WORKER_STALE_AFTER_SECONDS", "2100"))
     stale_max_attempts = app.settings.worker_max_stage_attempts
 
     async def process_forever() -> None:
         while True:
             try:
-                processed = await app.worker.run_once()
+                if app.worker.report_batch_size > 1:
+                    processed = await app.worker.run_batch()
+                else:
+                    processed = await app.worker.run_once()
             except Exception:
                 LOGGER.exception("processing worker iteration failed")
                 await asyncio.sleep(idle_sleep)
@@ -46,17 +49,20 @@ async def run_worker() -> None:
     async def watchdog_forever() -> None:
         while True:
             await asyncio.sleep(watchdog_interval)
-            cutoff = datetime.now(MSK) - timedelta(seconds=stale_after)
-            requeued, exhausted = await app.worker.recover_stale_jobs(
-                cutoff,
-                stale_max_attempts,
-            )
-            if requeued or exhausted:
-                LOGGER.warning(
-                    "watchdog requeued=%s exhausted=%s",
-                    requeued,
-                    exhausted,
+            try:
+                cutoff = datetime.now(MSK) - timedelta(seconds=stale_after)
+                requeued, exhausted = await app.worker.recover_stale_jobs(
+                    cutoff,
+                    stale_max_attempts,
                 )
+                if requeued or exhausted:
+                    LOGGER.warning(
+                        "watchdog requeued=%s exhausted=%s",
+                        requeued,
+                        exhausted,
+                    )
+            except Exception:
+                LOGGER.exception("processing watchdog iteration failed")
 
     await asyncio.gather(process_forever(), watchdog_forever())
 
