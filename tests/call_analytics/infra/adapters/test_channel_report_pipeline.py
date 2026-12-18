@@ -21,16 +21,41 @@ from domain import (
 
 
 class ChannelReportPipelineTests(unittest.IsolatedAsyncioTestCase):
-    async def run_call(self, samples, *, invalid_tone=False):
+    async def run_call(self, samples, *, invalid_tone=False, http_400_tone=False):
         requests = []
+        requests_lock = threading.Lock()
 
         class ModelApi(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
 
+            def _send_json(self, result, status=200):
+                payload = json.dumps(result).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_GET(self):
+                if self.path == "/inkling/props":
+                    self._send_json(
+                        {
+                            "total_slots": 4,
+                            "default_generation_settings": {"n_ctx": 81920},
+                        }
+                    )
+                elif self.path == "/inkling/slots":
+                    self._send_json([{"id": idx, "n_ctx": 81920} for idx in range(4)])
+                elif self.path == "/inkling/health":
+                    self._send_json({"status": "ok"})
+                else:
+                    self._send_json({"error": "not found"}, status=404)
+
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                requests.append((self.path, body))
+                with requests_lock:
+                    requests.append((self.path, body))
                 if self.path == "/transcribe":
                     with wave.open(body["path"]) as audio:
                         assert audio.getnchannels() == 1
@@ -41,6 +66,12 @@ class ChannelReportPipelineTests(unittest.IsolatedAsyncioTestCase):
                     result = {"segments": [{"start": 0, "end": 0.1, "speaker": "SPEAKER_00"}]}
                 elif self.path == "/emotion":
                     result = {"segments": []}
+                elif self.path == "/inkling/apply-template":
+                    rendered = "\n".join(str(m.get("content", "")) for m in body["messages"])
+                    result = {"prompt": rendered}
+                elif self.path == "/inkling/tokenize":
+                    text = str(body.get("content", ""))
+                    result = {"tokens": [1] * max(1, len(text.encode("utf-8")) // 4)}
                 else:
                     facts = {
                         "caller_name": {"value": "unknown", "confidence": 0.0},
@@ -57,37 +88,42 @@ class ChannelReportPipelineTests(unittest.IsolatedAsyncioTestCase):
                             "confidence": 0.85,
                             "overall": "Адресная претензия.",
                             "evidence": [
-                                {"source_id": "Р02" if samples[0] else "Р01", "fact": "Упрёк."}
+                                {
+                                    "source_id": "Р01",
+                                    "fact": "Упрёк.",
+                                }
                             ],
                         }
                     }
+                    tone_src = "Р02" if len(samples) == 2 and samples[0] else "Р01"
+                    tone["emotional_assessment"]["evidence"][0]["source_id"] = tone_src
                     name = body["response_format"]["json_schema"]["name"]
                     if name == "call_summary":
                         content = {key: facts[key] for key in ("caller_name", "summary")}
+                    elif name == "call_roles_summary":
+                        content = {
+                            "caller_name": facts["caller_name"],
+                            "summary": "Консультация без записи.",
+                            "client_speaker": "SPEAKER_00",
+                            "operator_speaker": "unknown",
+                        }
                     elif name == "question_resolution":
                         content = {"question_resolved": facts["question_resolved"]}
                     elif name == "dialogue_background":
+                        if http_400_tone:
+                            self._send_json({"error": {"message": "bad schema"}}, status=400)
+                            return
                         if invalid_tone:
                             tone["emotional_assessment"]["overall"] = " "
                         content = tone
-                    elif len(samples) == 2:
-                        content = {**facts, **tone}
                     else:
-                        content = {
-                            "summary": "Консультация",
-                            "client_speaker": "SPEAKER_00",
-                            "operator_speaker": "SPEAKER_01",
-                        }
+                        raise AssertionError(f"unexpected schema name: {name}")
                     result = {
                         "choices": [
                             {"message": {"content": json.dumps(content)}, "finish_reason": "stop"}
                         ]
                     }
-                payload = json.dumps(result).encode()
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
+                self._send_json(result)
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), ModelApi)
         self.addCleanup(server.server_close)
@@ -131,7 +167,7 @@ class ChannelReportPipelineTests(unittest.IsolatedAsyncioTestCase):
             for path, body in requests
             if path == "/inkling/chat/completions"
         ]
-        self.assertEqual(names, ["call_summary", "question_resolution", "dialogue_background"])
+        self.assertCountEqual(names, ["call_summary", "question_resolution", "dialogue_background"])
         self.assertNotIn("/diarize", [path for path, _ in requests])
         self.assertEqual(report["schema_version"], 2)
         segments = report["transcript"]["segments"]
@@ -150,32 +186,49 @@ class ChannelReportPipelineTests(unittest.IsolatedAsyncioTestCase):
             analysis["emotional_assessment"]["evidence"], ["[00:00-00:00] Клиент: Упрёк."]
         )
 
-    async def test_invalid_tone_does_not_finalize_stereo_job(self):
+    async def test_invalid_tone_degrades_branch_and_marks_needs_review(self):
         completed, report, requests = await self.run_call([1, 2], invalid_tone=True)
-        self.assertEqual(completed.status, JobStatus.FAILED, completed)
-        self.assertIsNone(report)
+        self.assertEqual(completed.status, JobStatus.DONE, completed)
+        self.assertIsNotNone(report)
         names = [
             body["response_format"]["json_schema"]["name"]
             for path, body in requests
             if path == "/inkling/chat/completions"
         ]
-        self.assertEqual(names, ["call_summary", "question_resolution", "dialogue_background"])
+        self.assertEqual(names.count("call_summary"), 1)
+        self.assertEqual(names.count("question_resolution"), 1)
+        self.assertEqual(names.count("dialogue_background"), 3)
+        analysis = report["analysis"]
+        self.assertTrue(analysis["needs_review"])
+        self.assertEqual(analysis["summary"], "Консультация без записи.")
+        self.assertEqual(analysis["question_resolved"]["value"], "partial")
+        self.assertEqual(analysis["emotional_assessment"]["value"], "unknown")
+
+    async def test_http_400_tone_error_does_not_finalize_stereo_job(self):
+        completed, report, _ = await self.run_call([1, 2], http_400_tone=True)
+        self.assertEqual(completed.status, JobStatus.FAILED, completed)
+        self.assertIsNone(report)
 
     async def test_silent_first_channel_does_not_turn_client_into_operator(self):
         completed, report, _ = await self.run_call([0, 2])
         self.assertEqual(completed.status, JobStatus.DONE, completed)
         self.assertEqual([s["speaker"] for s in report["transcript"]["segments"]], ["client"])
 
-    async def test_mono_uses_inkling_j_and_legacy_roles(self):
+    async def test_mono_uses_split_inkling_contract_with_guard(self):
         completed, report, requests = await self.run_call([1])
         self.assertEqual(completed.status, JobStatus.DONE, completed)
         self.assertEqual([s["speaker"] for s in report["transcript"]["segments"]], ["client"])
         self.assertIn("/diarize", [path for path, _ in requests])
-        (body,) = [body for path, body in requests if path == "/inkling/chat/completions"]
-        self.assertEqual(body["model"], "inkling")
-        self.assertEqual(body["chat_template_kwargs"], {"reasoning_effort": "low"})
-        self.assertEqual((body["temperature"], body["top_p"], body["top_k"]), (1, 0.95, 20))
-        schema = body["response_format"]["json_schema"]["schema"]
+        completions = [body for path, body in requests if path == "/inkling/chat/completions"]
+        names = [body["response_format"]["json_schema"]["name"] for body in completions]
+        self.assertEqual(names[0], "call_roles_summary")
+        self.assertCountEqual(names[1:], ["question_resolution", "dialogue_background"])
+        first = completions[0]
+        self.assertEqual(first["model"], "inkling")
+        self.assertEqual(first["chat_template_kwargs"], {"reasoning_effort": "medium"})
+        self.assertIs(first["cache_prompt"], True)
+        self.assertEqual((first["temperature"], first["top_p"], first["top_k"]), (1, 0.95, 20))
+        schema = first["response_format"]["json_schema"]["schema"]
         self.assertIn("operator_speaker", schema["required"])
         self.assertIn("client_speaker", schema["required"])
 

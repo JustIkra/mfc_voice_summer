@@ -172,6 +172,7 @@ class ReportGeneratorError(Exception):
         TIMEOUT = auto()
         RATE_LIMIT = auto()
         INVALID_REQUEST = auto()
+        CONTEXT_OVERFLOW = auto()
         SERVER = auto()
         UNEXPECTED = auto()
 
@@ -194,6 +195,10 @@ class ReportGeneratorError(Exception):
     @classmethod
     def invalid_request(cls, message: str) -> ReportGeneratorError:
         return cls(cls.Kind.INVALID_REQUEST, message)
+
+    @classmethod
+    def context_overflow(cls, message: str) -> ReportGeneratorError:
+        return cls(cls.Kind.CONTEXT_OVERFLOW, message)
 
     @classmethod
     def server(cls, message: str) -> ReportGeneratorError:

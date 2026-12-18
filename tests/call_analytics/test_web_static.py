@@ -236,7 +236,20 @@ def test_partial_criteria_covers_answered_questions_in_multi_request_calls() -> 
             assert rule in text
 
 
-def test_stereo_criteria_distinguish_out_of_scope_from_no_slots() -> None:
+def test_shared_criteria_describe_only_the_callers_tone() -> None:
+    dialog = _read("index.html").split('id="criteriaDialog"', 1)[1].split("</dialog>", 1)[0]
+    assert "стереоотчёте" not in dialog
+    tone = dialog.split("<h3>Эмоциональный окрас диалога</h3>", 1)[1].split("</section>", 1)[0]
+    assert "только со стороны клиента" in tone
+    assert "Спокойный конструктивный рабочий разговор" in tone
+    assert "Благодарность не обязательна" in tone
+    assert "без выраженно конструктивного фона" in tone
+    assert "краткая досада" in tone
+    assert "принятие отказа" in tone
+    assert "с человеком рядом" in tone
+
+
+def test_shared_criteria_distinguish_out_of_scope_from_no_slots() -> None:
     html = _read("index.html").split("<h3>Вопрос решён</h3>", 1)[1]
     docs = Path("README.md").read_text(encoding="utf-8")
     for source, yes, partial, no in (
@@ -251,7 +264,7 @@ def test_stereo_criteria_distinguish_out_of_scope_from_no_slots() -> None:
         assert "нет свободных талонов" in incomplete
 
 
-def test_stereo_criteria_distinguish_a_misdial_from_a_request_for_directions() -> None:
+def test_shared_criteria_distinguish_a_misdial_from_a_request_for_directions() -> None:
     html = _read("index.html").split("<h3>Вопрос решён</h3>", 1)[1]
     docs = Path("README.md").read_text(encoding="utf-8")
     for source, yes, partial, unknown in (

@@ -1,383 +1,198 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from call_analytics.infra.adapters.model_api.inkling import (
-    REPORT_JSON_SCHEMA,
-    InklingReportGenerator,
+from call_analytics.infra.adapters.model_api.inkling import InklingReportGenerator
+from call_analytics.infra.inkling_contract import (
+    CALLER_TONE_PROMPT,
+    RESOLUTION_PROMPT,
+    SUMMARY_PROMPT,
 )
 from call_analytics.service import DialogueAssembler
 from domain import (
     DialogueQuality,
     DialogueUtterance,
-    DiarizedSegment,
-    DiarizedTranscript,
-    EmotionAnalysis,
     EmotionEpisode,
     EmotionLabel,
     RecordingId,
-    SegmentEmotion,
-    SpeakerRole,
     SynchronizedDialogue,
     TimeSpan,
-    Transcript,
     TranscriptSegment,
 )
 
-NOW = datetime(2026, 11, 5, 15, tzinfo=timezone(timedelta(hours=3)))
-LABELS = ["neutral", "positive", "angry", "sad", "other"]
+OP = "SPEAKER_00"
+CLIENT = "SPEAKER_01"
+SPAN = TimeSpan.from_seconds
 
 
-def make_span(start: float, end: float) -> TimeSpan:
-    return TimeSpan(timedelta(seconds=start), timedelta(seconds=end))
-
-
-def episode(
-    start: float, end: float, speaker: str | None, label: EmotionLabel, overlap: float = 0.1
-) -> EmotionEpisode:
-    return EmotionEpisode(make_span(start, end), speaker, label, 0.9, overlap, {})
-
-
-def dialogue(*episodes: tuple[EmotionEpisode, ...]) -> SynchronizedDialogue:
-    utterances = tuple(
-        DialogueUtterance(make_span(i, i + 1), "SPEAKER_00", "Текст", 1, 1, 1, 0.9, items)
-        for i, items in enumerate(episodes)
-    )
-    return SynchronizedDialogue(
-        RecordingId("test"), utterances, DialogueQuality(len(utterances), 0, 0, 0)
-    )
-
-
-def generator() -> InklingReportGenerator:
+def generator(cache: bool | None = False) -> InklingReportGenerator:
     return InklingReportGenerator(
-        "http://inkling.local/v1", "inkling", lambda: NOW, DialogueAssembler()
+        "http://inkling",
+        "inkling",
+        lambda: datetime.now(UTC),
+        DialogueAssembler(),
+        cache_prompt=cache,
+        role_summary_effort="high",
+        resolution_effort="medium",
+        tone_effort="low",
     )
 
 
-def test_schema_has_one_emotional_assessment_without_satisfaction() -> None:
-    assert "client_satisfaction" not in REPORT_JSON_SCHEMA["properties"]
-    assert "client_satisfaction" not in REPORT_JSON_SCHEMA["required"]
-    emotional = REPORT_JSON_SCHEMA["properties"]["emotional_assessment"]
-    assert emotional["additionalProperties"] is False
-    assert set(emotional["required"]) == {"value", "confidence", "overall", "evidence"}
-    fields = emotional["properties"]
-    assert fields["value"]["enum"] == ["positive", "neutral", "negative", "unknown"]
-    assert fields["confidence"] == {"type": "number", "minimum": 0, "maximum": 1}
-    assert "client_emotions" not in fields
-    assert "operator_emotions" not in fields
-    ev_items = fields["evidence"]["items"]
-    assert set(ev_items["required"]) == {"source_id", "fact"}
-    assert "enum" not in ev_items["properties"]["source_id"]
+def dialogue(*turns: DialogueUtterance) -> SynchronizedDialogue:
+    return SynchronizedDialogue(RecordingId("call"), turns, DialogueQuality(len(turns), 0, 0, 0))
 
 
-def test_ser_summary_counts_each_source_episode_once_with_explicit_denominators() -> None:
-    angry = episode(0, 2, "SPEAKER_00", EmotionLabel.ANGRY)
-    neutral = episode(2, 5, "SPEAKER_00", EmotionLabel.NEUTRAL)
-    positive = episode(0, 4, "SPEAKER_01", EmotionLabel.POSITIVE)
-    other = episode(5, 6, None, EmotionLabel.OTHER)
-    source = dialogue((angry, positive), (angry, neutral), (other,))
-    summary = generator().ser_summary(source)
-    assert summary["total_classified_segment_seconds"] == 10
-    assert summary["unique_segments"] == 4
-    speakers = summary["speakers"]
-    client = speakers["SPEAKER_00"]
-    assert client["classified_segment_seconds"] == 5
-    assert client["classes"]["angry"] == {
-        "seconds": 2,
-        "fraction_of_speaker_classified_seconds": 0.4,
-        "fraction_of_all_classified_seconds": 0.2,
+def body(request: dict[str, Any]) -> dict[str, Any]:
+    result = json.loads(request["messages"][1]["content"])
+    assert isinstance(result, dict)
+    return result
+
+
+def schema(request: dict[str, Any]) -> dict[str, Any]:
+    output = request["response_format"]["json_schema"]
+    assert output["strict"] is True
+    assert output["schema"]["additionalProperties"] is False
+    properties = output["schema"]["properties"]
+    assert isinstance(properties, dict)
+    assert set(output["schema"]["required"]) == set(properties)
+    return properties
+
+
+@pytest.mark.parametrize("cache", [True, False, None])
+def test_mono_projection_and_uncertainty(cache: bool | None) -> None:
+    def turn(
+        i: int, speaker: str | None, label: EmotionLabel, coverage: float
+    ) -> DialogueUtterance:
+        span = SPAN(i, i + 1)
+        episode = EmotionEpisode(span, speaker, label, 0.9, 1, {})
+        return DialogueUtterance(span, speaker, f"Текст {i}", 1, coverage, 1, 0.8, (episode,))
+
+    data = SynchronizedDialogue(
+        RecordingId("call"),
+        (
+            turn(0, OP, EmotionLabel.ANGRY, 1),
+            turn(1, None, EmotionLabel.SAD, 1),
+            turn(2, CLIENT, EmotionLabel.HAPPY, 1),
+            turn(3, CLIENT, EmotionLabel.FEARFUL, 0.49),
+            turn(4, CLIENT, EmotionLabel.HAPPY, 0.5),
+            turn(5, "SPEAKER_23", EmotionLabel.SAD, 1),
+        ),
+        DialogueQuality(6, 1, 1, 0),
+        asr_segments=(
+            TranscriptSegment(SPAN(0, 3), "Оператор не подтвердил"),
+            TranscriptSegment(SPAN(4, 5), "Чистая фраза"),
+        ),
+        overlap_spans=(SPAN(5, 5.5),),
+    )
+    model = generator(cache)
+    first, second, third = model.build_requests(data)
+    assert third is not None
+    assert first == model.build_role_summary_request(data)
+    for request, effort in ((first, "high"), (second, "medium"), (third, "low")):
+        assert request["max_tokens"] == 8192
+        assert request["seed"] == 20261208
+        assert request["chat_template_kwargs"] == {"reasoning_effort": effort}
+        if cache is None:
+            assert "cache_prompt" not in request
+        else:
+            assert request["cache_prompt"] is cache
+    assert SUMMARY_PROMPT in first["messages"][0]["content"]
+    assert "смешанный кластер" in first["messages"][0]["content"]
+    assert second["messages"][0]["content"].startswith(RESOLUTION_PROMPT)
+    assert third["messages"][0]["content"].startswith(CALLER_TONE_PROMPT)
+    for request in (second, third):
+        assert "attribution_uncertain" in request["messages"][0]["content"]
+    fields = schema(first)
+    assert set(fields) == {"client_speaker", "operator_speaker", "caller_name", "summary"}
+    assert fields["client_speaker"]["enum"] == [OP, CLIENT, "SPEAKER_23", "unknown"]
+    assert fields["operator_speaker"] == fields["client_speaker"]
+    assert fields["caller_name"]["additionalProperties"] is False
+    for request in (first, second):
+        payload = body(request)
+        assert set(payload) == {"transcript", "ambiguous_asr_segments"}
+        assert payload["ambiguous_asr_segments"] == [
+            {
+                "segment_index": 0,
+                "start_seconds": 0,
+                "end_seconds": 3,
+                "text": "Оператор не подтвердил",
+                "aligned_speakers": [OP, CLIENT],
+                "has_unknown_fragments": True,
+                "detected_overlap_spans": [],
+            }
+        ]
+        turns = payload["transcript"]
+        assert [t["attribution_uncertain"] for t in turns] == [True] * 4 + [False, True]
+        for item in turns:
+            assert set(item) == {
+                "source_id",
+                "start_seconds",
+                "end_seconds",
+                "speaker" if request is first else "role",
+                "text",
+                "asr_confidence",
+                "attribution_uncertain",
+            }
+    assert body(first)["transcript"][1]["speaker"] == "UNKNOWN"
+    assert body(second)["transcript"][5]["role"] == "unknown"
+    assert body(third) == {
+        "transcript": body(second)["transcript"][2:5],
+        "acoustics": {"granularity": "speaker_summary", "client": ["positive", "other"]},
     }
-    assert client["classes"]["neutral"]["seconds"] == 3
-    assert client["classes"]["sad"]["seconds"] == 0
-    assert speakers["SPEAKER_01"]["classified_segment_seconds"] == 4
-    assert speakers["unknown"]["classified_segment_seconds"] == 1
-    assert "not_wall_clock" in summary["denominator"]
+    facts = schema(second)["question_resolved"]["properties"]["evidence"]
+    assert facts["maxItems"] == 5
+    assert facts["items"]["properties"]["source_id"]["enum"] == [f"Р0{i}" for i in range(1, 7)]
+    tone = schema(third)["emotional_assessment"]["properties"]
+    assert tone["value"]["enum"] == ["positive", "neutral", "negative", "unknown"]
+    assert tone["evidence"]["maxItems"] == 3
+    sources = tone["evidence"]["items"]["properties"]["source_id"]
+    assert sources["enum"] == ["Р03", "Р04", "Р05"]
 
 
-def test_empty_ser_does_not_imply_neutral_or_divide_by_zero() -> None:
-    summary = generator().ser_summary(dialogue(()))
-    assert summary["speakers"] == {}
-    assert summary["total_classified_segment_seconds"] == 0
-    assert summary["unique_segments"] == 0
+def test_empty_and_missing_client() -> None:
+    first, second, third = generator().build_requests(dialogue())
+    assert third is None
+    assert schema(first)["client_speaker"]["enum"] == ["unknown"]
+    assert schema(second)["question_resolved"]["properties"]["evidence"]["maxItems"] == 0
+    data = dialogue(DialogueUtterance(SPAN(0, 1), OP, "Здравствуйте", 1, 1, 1, 1))
+    assert generator().build_requests(data)[2] is None
 
 
-def test_request_preserves_settings_and_shows_source_spans_and_ser_semantics() -> None:
-    source = dialogue((episode(0.1234, 2.5678, "SPEAKER_00", EmotionLabel.ANGRY),))
-    request = generator().build_request(source, "test")
-    assert request["temperature"] == 1.0
-    assert request["max_tokens"] == 16384
-    assert request["chat_template_kwargs"] == {"reasoning_effort": "low"}
-    schema = request["response_format"]["json_schema"]["schema"]
-    assert set(schema["required"]) == set(REPORT_JSON_SCHEMA["required"])
-    for block_name in ("question_resolved", "emotional_assessment"):
-        evidence_props = schema["properties"][block_name]["properties"]["evidence"]
-        src_prop = evidence_props["items"]["properties"]["source_id"]
-        assert src_prop == {"type": "string", "enum": ["Р01"]}
-    user = request["messages"][1]["content"]
-    assert "ser_summary" in user
-    assert '"start_seconds": 0.1234' in user
-    assert '"end_seconds": 2.5678' in user
-    system = request["messages"][0]["content"]
-    for marker in ("negative", "neutral", "positive", "unknown", "softmax", "caller_name"):
-        assert marker in system
-    assert "МФЦ, здравствуйте" not in system
-    assert "хочу записаться" not in system
-    assert "client_satisfaction" not in json.dumps(request, ensure_ascii=False)
-
-
-@pytest.mark.parametrize(
-    ("start", "end", "label"),
-    [(245.5, 254.1, "[04:05-04:14]"), (3601.2, 3602, "[60:01-60:02]"), (0, 0.9, "[00:00-00:00]")],
-)
-def test_dialogue_has_deterministic_timecodes_next_to_seconds(
-    start: float, end: float, label: str
+@pytest.mark.parametrize(("client", "operator"), [(CLIENT, OP), (OP, CLIENT)])
+@pytest.mark.parametrize(("fixture", "count"), [("stereo_resolution", 20), ("multi_goal", 3)])
+def test_controls_preserve_dialogue_and_caller_projection(
+    fixture: str, count: int, client: str, operator: str
 ) -> None:
-    source = SynchronizedDialogue(
-        RecordingId("timing"),
-        (DialogueUtterance(make_span(start, end), "SPEAKER_00", "Подтверждено", 1, 1, 1, 0.9),),
-        DialogueQuality(1, 0, 0, 1),
-    )
-    formatted = generator()._format_dialogue(source)
-    assert label in formatted
-    assert f"[{start:.1f}-{end:.1f}]" in formatted
-
-
-def test_generated_system_prioritizes_partial_for_mixed_independent_goals() -> None:
-    system = generator().build_request(dialogue(()), "multi-goal")["messages"][0]["content"]
-
-    assert "несколько самостоятельных вопросов или целей" in system
-    assert "хотя бы по одному" in system
-    assert "другой запрос остался нерешённым" in system
-    assert "приоритет над no" in system
-
-
-@pytest.mark.parametrize(
-    "answered", ["живую очередь", "перечень документов", "конкретном отделении"]
-)
-def test_generated_system_identifies_substantive_partial_help_examples(answered: str) -> None:
-    system = generator().build_request(dialogue(()), "multi-goal")["messages"][0]["content"]
-
-    assert answered in system
-
-
-def test_generated_system_preserves_all_answered_yes_and_no_help_no_boundaries() -> None:
-    system = generator().build_request(dialogue(()), "multi-goal")["messages"][0]["content"]
-
-    assert "Все самостоятельные вопросы полностью закрыты — yes" in system
-    assert "ни по одному самостоятельному вопросу" in system
-    assert "Одна просьба перезвонить по тому же единственному запросу" in system
-    assert "вопросы с полученным ответом и нерешённый остаток" in system
-
-
-@pytest.mark.parametrize("index", [0, 1, 2])
-def test_offline_controls_build_current_request_without_dropping_dialogue(index: int) -> None:
-    fixtures = Path(__file__).resolve().parents[3] / "fixtures" / "multi_goal_controls.json"
-    control = json.loads(fixtures.read_text())[index]
-    turns = tuple(
-        DialogueUtterance(make_span(i * 5, i * 5 + 4), None, text, 0, 0, 1, None)
-        for i, text in enumerate(control["turns"])
-    )
-    source = SynchronizedDialogue(
-        RecordingId(control["name"]), turns, DialogueQuality(len(turns), len(turns), len(turns), 0)
-    )
-
-    request = generator().build_request(source, control["name"])
-
-    for text in control["turns"]:
-        assert text in request["messages"][1]["content"]
-    assert "приоритет над no" in request["messages"][0]["content"]
-    schema = request["response_format"]["json_schema"]["schema"]
-    assert set(schema["required"]) == set(REPORT_JSON_SCHEMA["required"])
-    assert request["chat_template_kwargs"] == {"reasoning_effort": "low"}
-
-
-def test_new_contract_preserves_emotional_fields_in_domain_conversion() -> None:
-    payload: dict[str, Any] = {"emotional_assessment": {"value": "neutral", "confidence": 0.8}}
-    report = generator()._to_report("test", payload)
-    assert report.emotional_assessment.value == "neutral"
-    assert report.emotional_assessment.confidence == 0.8
-    assert not hasattr(report, "client_satisfaction")
-
-
-@pytest.mark.parametrize(
-    "instruction",
-    [
-        "Мат для negative не обязателен",
-        "Ох и ответ! Ох и специалисты!",
-        "Что за профанация",
-        "Понятно всё с вами",
-        "Ну спасибо, помогли",
-        "они тоже сидят там некомпетентные",
-        "жаря не прокатался",
-        "Ты ничего не подготовил, а звонишь",
-        "Спасибо вам огромное, ангел-хранитель",
-        "Спасибо, дорогая",
-        "за исчерпывающую консультацию, за вашу доброту",
-        "Дай Бог вам здоровья/счастья",
-        "даже при преимущественно neutral в SER",
-        "не может противоречить summary",
-        "ребёнок 14 лет",
-        "10:50 и 11:00",
-        "телефон стороннего ведомства",
-        "система/база/услуга сейчас не работает",
-        "Продолжение следует",
-        "не являются признаком обрыва звонка",
-        "Справка",
-        "Действие",
-        "поблагодарил",
-    ],
-)
-def test_audit_regression_instructions_reach_inkling(instruction: str) -> None:
-    system = generator().build_request(dialogue(()), "audit")["messages"][0]["content"]
-    assert instruction in system
-
-
-@pytest.mark.asyncio
-async def test_mono_collapses_duplicate_speakers_and_sanitizes_reversed_roles() -> None:
-    async def fake_post_json(url: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
-        return {
-            "choices": [
-                {
-                    "message": {
-                        "content": json.dumps(
-                            {
-                                "client_speaker": "SPEAKER_00",
-                                "operator_speaker": "SPEAKER_01",
-                                "caller_name": {"value": "unknown", "confidence": 0.0},
-                                "question_resolved": {
-                                    "value": "yes",
-                                    "confidence": 0.9,
-                                    "evidence": [
-                                        {
-                                            "source_id": "Р01",
-                                            "fact": "SPEAKER_00 уточнил адрес, SPEAKER_01 ответил.",
-                                        }
-                                    ],
-                                },
-                                "emotional_assessment": {
-                                    "value": "positive",
-                                    "confidence": 0.9,
-                                    "overall": "SPEAKER_00 поблагодарил SPEAKER_01.",
-                                    "evidence": [
-                                        {"source_id": "Р02", "fact": "UNKNOWN без агрессии."}
-                                    ],
-                                },
-                                "summary": "SPEAKER_01 записал SPEAKER_00.",
-                            },
-                            ensure_ascii=False,
-                        )
-                    }
-                }
-            ]
-        }
-
-    rid = RecordingId("mono-reversed")
-    transcript = Transcript(
-        rid,
-        "ru",
-        (
-            TranscriptSegment(make_span(0, 2), "Спасибо"),
-            TranscriptSegment(make_span(2, 4), "Пожалуйста"),
-        ),
-        "Спасибо. Пожалуйста.",
-    )
-    diarized = DiarizedTranscript(
-        rid,
-        (
-            DiarizedSegment(make_span(0, 2), SpeakerRole.UNKNOWN, "", "SPEAKER_00"),
-            DiarizedSegment(make_span(2, 4), SpeakerRole.UNKNOWN, "", "SPEAKER_01"),
-        ),
-    )
-    emotions = EmotionAnalysis(
-        rid,
-        (
-            SegmentEmotion(
-                make_span(0, 2), SpeakerRole.UNKNOWN, EmotionLabel.NEUTRAL, 0.9, "SPEAKER_00"
-            ),
-            SegmentEmotion(
-                make_span(2, 4), SpeakerRole.UNKNOWN, EmotionLabel.HAPPY, 0.85, "SPEAKER_01"
-            ),
-        ),
-    )
-    gen = InklingReportGenerator(
-        "http://inkling.local/v1",
-        "inkling",
-        lambda: NOW,
-        DialogueAssembler(),
-        post_json=fake_post_json,
-    )
-    report = await gen.generate(transcript, diarized, emotions)
-    assert report.emotional_assessment.client_emotions == ("neutral",)
-    assert report.emotional_assessment.operator_emotions == ("positive",)
-    assert report.question_resolved.evidence == (
-        "[00:00-00:02] Клиент: Клиент уточнил адрес, оператор ответил.",
-    )
-    assert report.emotional_assessment.evidence == (
-        "[00:02-00:04] Оператор: Говорящий без агрессии.",
-    )
-    assert report.summary == "Оператор записал клиент."
-
-
-@pytest.mark.asyncio
-async def test_mono_normalizes_conflicting_identical_speakers() -> None:
-    async def fake_post_json(url: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
-        return {
-            "choices": [
-                {
-                    "message": {
-                        "content": json.dumps(
-                            {
-                                "client_speaker": "SPEAKER_00",
-                                "operator_speaker": "SPEAKER_00",
-                                "caller_name": {"value": "unknown", "confidence": 0.0},
-                                "question_resolved": {
-                                    "value": "unknown",
-                                    "confidence": 0.4,
-                                    "evidence": [],
-                                },
-                                "emotional_assessment": {
-                                    "value": "neutral",
-                                    "confidence": 0.7,
-                                    "overall": "Короткий разговор.",
-                                    "evidence": [],
-                                },
-                                "summary": "Недостаточно данных.",
-                            },
-                            ensure_ascii=False,
-                        )
-                    }
-                }
-            ]
-        }
-
-    rid = RecordingId("mono-same")
-    gen = InklingReportGenerator(
-        "http://inkling.local/v1",
-        "inkling",
-        lambda: NOW,
-        DialogueAssembler(),
-        post_json=fake_post_json,
-    )
-    report = await gen.generate(
-        Transcript(rid, "ru", (TranscriptSegment(make_span(0, 1), "Алло"),), "Алло"),
-        DiarizedTranscript(
-            rid, (DiarizedSegment(make_span(0, 1), SpeakerRole.UNKNOWN, "", "SPEAKER_00"),)
-        ),
-        EmotionAnalysis(
-            rid,
-            (
-                SegmentEmotion(
-                    make_span(0, 1), SpeakerRole.UNKNOWN, EmotionLabel.ANGRY, 0.9, "SPEAKER_00"
-                ),
-            ),
-        ),
-    )
-    assert report.client_speaker == "unknown"
-    assert report.operator_speaker == "unknown"
-    assert report.emotional_assessment.client_emotions == ()
-    assert report.emotional_assessment.operator_emotions == ()
+    path = Path("tests/fixtures") / f"{fixture}_controls.json"
+    controls = json.loads(path.read_text(encoding="utf-8"))
+    assert len(controls) == count
+    for control in controls:
+        pairs: list[tuple[str, str]] = []
+        for i, row in enumerate(control["turns"]):
+            if isinstance(row, str):
+                pairs.append(("client" if i % 2 == 0 else "operator", row))
+            else:
+                pairs.append((row[0], row[1]))
+        speakers = {"client": client, "operator": operator}
+        data = dialogue(
+            *(
+                DialogueUtterance(SPAN(i, i + 1), speakers[role], text, 1, 1, 1, 1)
+                for i, (role, text) in enumerate(pairs)
+            )
+        )
+        first, second, third = generator().build_requests(
+            data, client_speaker=client, operator_speaker=operator
+        )
+        assert set(body(first)) == set(body(second)) == {"transcript"}
+        assert [t["speaker"] for t in body(first)["transcript"]] == [
+            speakers[role] for role, _ in pairs
+        ]
+        turns = body(second)["transcript"]
+        assert [(t["role"], t["text"]) for t in turns] == pairs
+        assert third is not None
+        assert body(third)["transcript"] == [t for t in turns if t["role"] == "client"]

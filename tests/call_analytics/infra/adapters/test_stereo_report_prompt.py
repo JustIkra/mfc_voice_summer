@@ -1,15 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import unittest
 from datetime import UTC, datetime
 from typing import Any
 
-from call_analytics.infra.adapters.model_api.stereo_report import (
-    StereoInklingReportGenerator,
-    _parse_summary,
-)
+from call_analytics.infra.adapters.model_api.stereo_report import StereoInklingReportGenerator
 from call_analytics.infra.http import PostJson
+from call_analytics.infra.inkling_contract import parse_summary
 from call_analytics.service.ports import ReportGeneratorError
 from domain import (
     DiarizedTranscript,
@@ -110,10 +109,18 @@ def _response(content: dict[str, Any] | str, finish_reason: str = "stop") -> dic
 
 
 def _request_body(req: dict[str, Any]) -> dict[str, Any]:
-    return json.loads(req["messages"][1]["content"])
+    body = json.loads(req["messages"][1]["content"])
+    assert isinstance(body, dict)
+    return body
 
 
-def _generator(post_json: PostJson, max_tokens: int = 16384) -> StereoInklingReportGenerator:
+def _generator(
+    post_json: PostJson,
+    max_tokens: int = 16384,
+    *,
+    invalid_output_retries: int = 2,
+    fallback_on_invalid_output: bool = True,
+) -> StereoInklingReportGenerator:
     return StereoInklingReportGenerator(
         "http://inkling.local/v1",
         "inkling",
@@ -121,12 +128,14 @@ def _generator(post_json: PostJson, max_tokens: int = 16384) -> StereoInklingRep
         StereoDialogueAssembler(),
         post_json=post_json,
         max_tokens=max_tokens,
+        invalid_output_retries=invalid_output_retries,
+        fallback_on_invalid_output=fallback_on_invalid_output,
     )
 
 
 class StereoSummaryTests(unittest.TestCase):
     def test_summary_masks_names_and_ticket_codes_but_keeps_appointment_times(self) -> None:
-        result = _parse_summary(
+        result = parse_summary(
             {
                 "caller_name": {"value": "Анна", "confidence": 0.9},
                 "summary": (
@@ -146,7 +155,7 @@ class StereoSummaryTests(unittest.TestCase):
     def test_summary_masks_third_party_name_even_when_caller_is_unknown(self) -> None:
         body = _summary()
         body["summary"] = "Иван Сергеевич Соколов записан на вторник, номер талона A12."
-        result = _parse_summary(body)
+        result = parse_summary(body)
         self.assertIsNone(result.caller_name)
         self.assertEqual(
             result.summary, "[имя скрыто] записан на вторник, номер талона [номер скрыт]."
@@ -155,12 +164,12 @@ class StereoSummaryTests(unittest.TestCase):
     def test_summary_masks_declined_name_of_recipient(self) -> None:
         body = _summary()
         body["summary"] = "Оператор записал Петрову Ольгу Сергеевну на 15:10."
-        self.assertEqual(_parse_summary(body).summary, "Оператор записал [имя скрыто] на 15:10.")
+        self.assertEqual(parse_summary(body).summary, "Оператор записал [имя скрыто] на 15:10.")
 
     def test_summary_keeps_action_before_recipient_name(self) -> None:
         body = _summary()
         body["summary"] = "Записан Иван Сергеевич Соколов на пятницу."
-        self.assertEqual(_parse_summary(body).summary, "Записан [имя скрыто] на пятницу.")
+        self.assertEqual(parse_summary(body).summary, "Записан [имя скрыто] на пятницу.")
 
     def test_ticket_labels_and_numbers_do_not_consume_times_or_dates(self) -> None:
         body = _summary()
@@ -169,7 +178,7 @@ class StereoSummaryTests(unittest.TestCase):
             "Талон к9:00 на 12.01, талон 13 декабря."
         )
         self.assertEqual(
-            _parse_summary(body).summary,
+            parse_summary(body).summary,
             "Талон в10:15, номер талона: [номер скрыт]. Талон [номер скрыт] к9:00. "
             "Талон к9:00 на 12.01, талон 13 декабря.",
         )
@@ -182,7 +191,7 @@ class StereoSummaryTests(unittest.TestCase):
             "Оператор направил в Социальный Фонд России."
         )
         body["summary"] = text
-        self.assertEqual(_parse_summary(body).summary, text)
+        self.assertEqual(parse_summary(body).summary, text)
 
     def test_summary_masks_combined_codes_and_misheard_ticket_label_after_time(self) -> None:
         body = _summary()
@@ -190,7 +199,7 @@ class StereoSummaryTests(unittest.TestCase):
             "На 9:15, талон Г4/В6. Вторая запись на 11:40, салон М-12. Ориентир — салон А-15."
         )
         self.assertEqual(
-            _parse_summary(body).summary,
+            parse_summary(body).summary,
             "На 9:15, талон [номер скрыт]. Вторая запись на 11:40, салон [номер скрыт]. "
             "Ориентир — салон А-15.",
         )
@@ -446,7 +455,7 @@ class StereoReportRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_split_rejects_malformed_branch_output(self) -> None:
         for bad_branch, shape in (
-            ("call_summary", "blank_name"),
+            ("call_summary", "non_str_name"),
             ("call_summary", "blank_summary"),
             ("call_summary", "extra_key"),
             ("call_summary", "bool_confidence"),
@@ -493,8 +502,8 @@ class StereoReportRuntimeTests(unittest.IsolatedAsyncioTestCase):
                     if name != branch:
                         return _response(content)
                     block = content[key]
-                    if fault == "blank_name":
-                        block["value"] = " "
+                    if fault == "non_str_name":
+                        block["value"] = 42
                     elif fault == "blank_summary":
                         content["summary"] = "   "
                     elif fault == "blank_overall":
@@ -531,8 +540,80 @@ class StereoReportRuntimeTests(unittest.IsolatedAsyncioTestCase):
                     return _response(content)
 
                 with self.assertRaises(ReportGeneratorError) as error:
-                    await _generator(post).generate(*_sample_inputs())
+                    await _generator(
+                        post,
+                        invalid_output_retries=0,
+                        fallback_on_invalid_output=False,
+                    ).generate(*_sample_inputs())
                 self.assertEqual(error.exception.kind, ReportGeneratorError.Kind.INVALID_REQUEST)
                 self.assertNotIn("не выводить", str(error.exception))
                 order = ["call_summary", "question_resolution", "dialogue_background"]
-                self.assertEqual(requests, order[: order.index(bad_branch) + 1])
+                self.assertEqual(requests, order)
+
+    async def test_stereo_blank_name_retry_and_summary_fallback_sets_needs_review(self) -> None:
+        summary_attempts = 0
+
+        async def retry_post(url: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
+            nonlocal summary_attempts
+            name = payload["response_format"]["json_schema"]["name"]
+            if name == "call_summary":
+                summary_attempts += 1
+                if summary_attempts == 1:
+                    return _response(_summary(), finish_reason="length")
+                self.assertEqual(payload["seed"], 20261209)
+                self.assertEqual(payload["chat_template_kwargs"], {"reasoning_effort": "low"})
+                self.assertEqual(payload["max_tokens"], 12288)
+                body = _summary()
+                body["caller_name"] = {"value": "  ", "confidence": 0.6}
+                return _response(body)
+            if name == "question_resolution":
+                return _response(_resolution())
+            return _response(_tone())
+
+        recovered = await _generator(retry_post).generate(*_sample_inputs())
+        self.assertEqual(summary_attempts, 2)
+        self.assertIsNone(recovered.caller_name)
+        self.assertEqual(recovered.caller_name_confidence, 0.0)
+        self.assertFalse(recovered.needs_review)
+
+        degraded_attempts = 0
+
+        async def always_bad_summary(
+            url: str, payload: dict[str, Any], timeout: int
+        ) -> dict[str, Any]:
+            nonlocal degraded_attempts
+            name = payload["response_format"]["json_schema"]["name"]
+            if name == "call_summary":
+                degraded_attempts += 1
+                bad = _summary()
+                bad["summary"] = "   "
+                return _response(bad)
+            if name == "question_resolution":
+                return _response(_resolution())
+            return _response(_tone())
+
+        degraded = await _generator(always_bad_summary).generate(*_sample_inputs())
+        self.assertEqual(degraded_attempts, 3)
+        self.assertTrue(degraded.needs_review)
+        self.assertEqual(degraded.question_resolved.value, "partial")
+        self.assertLessEqual(degraded.question_resolved.confidence, 0.50)
+        self.assertEqual(degraded.satisfaction, Satisfaction.NEUTRAL)
+
+    async def test_parallel_branches_prioritize_cancellation_then_request_order(self) -> None:
+        async def run(cancel: bool) -> None:
+            barrier = asyncio.Barrier(3)
+
+            async def post(url: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
+                name = payload["response_format"]["json_schema"]["name"]
+                await barrier.wait()
+                if cancel and name == "dialogue_background":
+                    raise asyncio.CancelledError
+                raise ReportGeneratorError.server(name)
+
+            async with asyncio.timeout(3):
+                await _generator(post).generate(*_sample_inputs())
+
+        with self.assertRaises(asyncio.CancelledError):
+            await run(True)
+        with self.assertRaisesRegex(ReportGeneratorError, "call_summary"):
+            await run(False)
