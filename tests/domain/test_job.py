@@ -146,3 +146,25 @@ def test_running_job_can_finish_as_skipped_empty() -> None:
 def test_only_running_job_can_be_skipped_empty() -> None:
     with pytest.raises(InvalidJobTransition):
         _job().skip_empty()
+
+
+def test_reset_staged_progress_clears_completed_stages_from_pending_and_running() -> None:
+    staged_pending = _job().start_stage(JobStage.TRANSCRIBE).complete_stage(JobStage.TRANSCRIBE)
+    assert staged_pending.status is JobStatus.PENDING
+    assert staged_pending.completed_stages == frozenset({JobStage.TRANSCRIBE})
+
+    reset_pending = staged_pending.reset_staged_progress()
+    assert reset_pending.status is JobStatus.PENDING
+    assert reset_pending.completed_stages == frozenset()
+    assert reset_pending.next_stage() is JobStage.TRANSCRIBE
+
+    running = staged_pending.start_stage(JobStage.DIARIZE)
+    reset_running = running.reset_staged_progress()
+    assert reset_running.status is JobStatus.PENDING
+    assert reset_running.completed_stages == frozenset()
+
+    done = running.complete_stage(JobStage.DIARIZE)
+    done = done.start_stage(JobStage.EMOTION).complete_stage(JobStage.EMOTION)
+    done = done.start_stage(JobStage.REPORT).complete_stage(JobStage.REPORT)
+    with pytest.raises(InvalidJobTransition):
+        done.reset_staged_progress()

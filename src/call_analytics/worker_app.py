@@ -1,14 +1,46 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
+import signal
 from datetime import datetime, timedelta
+from typing import Protocol
 
 from call_analytics.bootstrap import MSK, build_worker_application
 from domain import JobStatus
 
 LOGGER = logging.getLogger(__name__)
+
+
+class _IterationWorker(Protocol):
+    @property
+    def report_batch_size(self) -> int: ...
+
+    async def step_pipelined(self) -> bool: ...
+
+    async def run_once(self) -> bool: ...
+
+    async def wait_active_reports(self, timeout: float) -> None: ...
+
+
+async def run_worker_iteration(worker: _IterationWorker, idle_sleep: float) -> None:
+    try:
+        if worker.report_batch_size > 1:
+            processed = await worker.step_pipelined()
+        else:
+            processed = await worker.run_once()
+        if not processed:
+            if worker.report_batch_size > 1:
+                await worker.wait_active_reports(timeout=idle_sleep)
+            else:
+                await asyncio.sleep(idle_sleep)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        LOGGER.exception("processing worker iteration failed")
+        await asyncio.sleep(idle_sleep)
 
 
 async def run_worker() -> None:
@@ -35,22 +67,7 @@ async def run_worker() -> None:
     async def process_forever() -> None:
         try:
             while True:
-                try:
-                    if app.worker.report_batch_size > 1:
-                        processed = await app.worker.step_pipelined()
-                    else:
-                        processed = await app.worker.run_once()
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    LOGGER.exception("processing worker iteration failed")
-                    await asyncio.sleep(idle_sleep)
-                    continue
-                if not processed:
-                    if app.worker.report_batch_size > 1:
-                        await app.worker.wait_active_reports(timeout=idle_sleep)
-                    else:
-                        await asyncio.sleep(idle_sleep)
+                await run_worker_iteration(app.worker, idle_sleep)
         finally:
             await app.worker.shutdown_pipelined()
 
@@ -69,10 +86,26 @@ async def run_worker() -> None:
                         requeued,
                         exhausted,
                     )
+            except asyncio.CancelledError:
+                raise
             except Exception:
                 LOGGER.exception("processing watchdog iteration failed")
 
-    await asyncio.gather(process_forever(), watchdog_forever())
+    runner = asyncio.gather(process_forever(), watchdog_forever())
+    loop = asyncio.get_running_loop()
+    registered_signals: list[signal.Signals] = []
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
+            loop.add_signal_handler(sig, runner.cancel)
+            registered_signals.append(sig)
+    try:
+        await runner
+    except asyncio.CancelledError:
+        LOGGER.info("processing worker stopped on signal")
+    finally:
+        for sig in registered_signals:
+            with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
+                loop.remove_signal_handler(sig)
 
 
 def main() -> None:

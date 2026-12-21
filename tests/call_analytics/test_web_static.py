@@ -377,6 +377,10 @@ def test_modal_dialogs_lock_background_page_scroll() -> None:
     assert "overscroll-behavior: contain;" in dialog_block
     content_block = css.split(".dialog-content {", 1)[1].split("}", 1)[0]
     assert "overscroll-behavior: contain;" in content_block
-    assert "/assets/app.css?v=quote-only-20261220" in html
-    assert "/assets/app.js?v=quote-only-20261220" in html
+    assert "/assets/app.css?v=quote-only-20261221" in html
+    assert "/assets/app.js?v=quote-only-20261221" in html
     assert "Почему так:" not in script
+    criteria = html.split('id="criteriaDialog"', 1)[1].split("</dialog>", 1)[0]
+    how_to_verify = criteria.split("<h3>Как проверить оценку</h3>", 1)[1].split("</section>", 1)[0]
+    assert "Под ними модель поясняет" not in how_to_verify
+    assert "вместо цитаты показывается пояснение модели без ссылки" in how_to_verify

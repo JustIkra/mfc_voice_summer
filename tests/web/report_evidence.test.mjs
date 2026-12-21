@@ -28,6 +28,7 @@ const report = (version) => ({
   analysis: {
     question_resolved: { value: "no", evidence: [
       "[00:42-00:49] Оператор: Действие не выполнено: заявка не оформлена.",
+      "[00:42-00:49] Оператор: Дублирующее основание на ту же реплику.",
       ...fallbacks,
     ] },
     emotional_assessment: { value: "neutral", evidence: [

@@ -354,13 +354,17 @@ def _evidence_lines(value: object, segments: Sequence[object], *, caller_only: b
         sources[key] = None if key in sources else (f"{left}–{right} · {role}", segment.get("text"))
 
     lines = []
+    seen_quotes: set[str] = set()
     for item in items:
         prefix, _, fact = item.partition(": ")
         source = sources.get(prefix)
         if source is not None and fact.strip():
             location, quote = source
             if isinstance(quote, str) and quote.strip():
-                lines.append(f"{location}\n«{quote}»")
+                rendered = f"{location}\n«{quote}»"
+                if rendered not in seen_quotes:
+                    seen_quotes.add(rendered)
+                    lines.append(rendered)
                 continue
         lines.append(item)
     return "\n\n".join(lines)

@@ -812,16 +812,26 @@ function reportEvidenceItems(evidence, segments, { callerOnly }) {
     const key = `[${left}-${right}] ${role}`;
     sources.set(key, sources.has(key) ? null : { segmentIndex, role, interval: `${left}–${right}`, quote: segment.text });
   }
-  return evidence.map((item) => {
+  const items = [];
+  const seenSegments = new Set();
+  for (const item of evidence) {
     const text = String(item);
     const delimiter = text.indexOf(": ");
-    if (delimiter < 0) return { fact: text };
+    if (delimiter < 0) {
+      items.push({ fact: text });
+      continue;
+    }
     const source = sources.get(text.slice(0, delimiter));
     const fact = text.slice(delimiter + 2);
-    return source && fact.trim() && typeof source.quote === "string" && source.quote.trim()
-      ? { ...source, fact }
-      : { fact: text };
-  });
+    if (source && fact.trim() && typeof source.quote === "string" && source.quote.trim()) {
+      if (seenSegments.has(source.segmentIndex)) continue;
+      seenSegments.add(source.segmentIndex);
+      items.push({ ...source, fact });
+    } else {
+      items.push({ fact: text });
+    }
+  }
+  return items;
 }
 
 function navigateToEvidence(event) {

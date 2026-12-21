@@ -56,6 +56,9 @@ class ProcessingWorker:
         self._claimed: set[str] = set()
         self._deferred_by_recording: dict[str, list[ProcessingMessage]] = {}
         self._active_reports: set[asyncio.Task[None]] = set()
+        self._report_deliveries: dict[
+            asyncio.Task[None], tuple[ProcessingMessage, RecordingId]
+        ] = {}
         self._pipeline_errors: deque[Exception] = deque()
 
     @property
@@ -135,7 +138,8 @@ class ProcessingWorker:
                     for unhandled in popped[index:]:
                         with contextlib.suppress(Exception):
                             await self._queue.reject(unhandled, requeue=True)
-                    for prev_msg, _ in claimed_items:
+                    for prev_msg, prev_rid in claimed_items:
+                        await self._release_claim(prev_rid)
                         with contextlib.suppress(Exception):
                             await self._queue.reject(prev_msg, requeue=True)
                     claimed_items.clear()
@@ -239,11 +243,13 @@ class ProcessingWorker:
             return True
 
         transferred = False
+        settled = False
         try:
             deadline = self._make_deadline()
             job = await self._jobs.get(recording_id.value)
             if job is None:
                 err = await self._process_full_item(message, recording_id, deadline)
+                settled = True
                 if err is not None:
                     raise err
                 return True
@@ -259,9 +265,11 @@ class ProcessingWorker:
                     )
                 except TimeoutError:
                     await self._retry_timed_out(message, recording_id)
+                    settled = True
                     return True
                 except Exception as error:
                     await self._handle_unexpected_error(message, recording_id, error)
+                    settled = True
                     raise
 
             if job.status is JobStatus.PENDING and job.next_stage() is JobStage.REPORT:
@@ -269,15 +277,22 @@ class ProcessingWorker:
                     await self._wait_for_some_report(timeout=None)
                 task = asyncio.create_task(self._finish_report_task(message, recording_id, job.id))
                 self._active_reports.add(task)
+                self._report_deliveries[task] = (message, recording_id)
                 transferred = True
                 self._raise_pending_pipeline_error()
                 return True
 
             await self._settle_job_delivery(message, job)
+            settled = True
             return True
         except asyncio.CancelledError:
-            if not transferred:
+            if not transferred and not settled:
                 await self._recover_cancelled_item(message, recording_id)
+            raise
+        except Exception:
+            if not transferred and not settled:
+                with contextlib.suppress(Exception):
+                    await self._queue.reject(message, requeue=True)
             raise
         finally:
             if not transferred:
@@ -304,6 +319,11 @@ class ProcessingWorker:
                 task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        unstarted = list(self._report_deliveries.values())
+        self._report_deliveries.clear()
+        for message, recording_id in unstarted:
+            await self._recover_cancelled_item(message, recording_id)
+            await self._release_claim(recording_id)
         self._active_reports.clear()
         self._pipeline_errors.clear()
         async with self._claim_lock:
@@ -331,6 +351,9 @@ class ProcessingWorker:
             await self._recover_cancelled_item(message, recording_id)
             raise
         finally:
+            current = asyncio.current_task()
+            if current is not None:
+                self._report_deliveries.pop(current, None)
             await self._release_claim(recording_id)
 
     async def _recover_cancelled_item(
@@ -340,8 +363,10 @@ class ProcessingWorker:
     ) -> None:
         with contextlib.suppress(Exception):
             job = await self._jobs.get(recording_id.value)
-            if job is not None and job.status is JobStatus.RUNNING:
-                await self._jobs.save(job.recover_interrupted())
+            if job is not None and (job.status is JobStatus.RUNNING or job.completed_stages):
+                if self._workspace is not None:
+                    await self._workspace.clear(recording_id)
+                await self._jobs.save(job.reset_staged_progress())
         with contextlib.suppress(Exception):
             await self._queue.reject(message, requeue=True)
 
@@ -592,6 +617,14 @@ class ProcessingWorker:
             if self._workspace is not None:
                 await self._workspace.clear(job.recording_id)
             await self._jobs.save(job.recover_interrupted())
+            await self._queue.publish(job.recording_id, started_at=job.call_started_at)
+            recovered += 1
+        for job in await self._jobs.list_by_status(JobStatus.PENDING):
+            if not job.completed_stages:
+                continue
+            if self._workspace is not None:
+                await self._workspace.clear(job.recording_id)
+            await self._jobs.save(job.reset_staged_progress())
             await self._queue.publish(job.recording_id, started_at=job.call_started_at)
             recovered += 1
         return recovered

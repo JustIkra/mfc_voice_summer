@@ -175,6 +175,114 @@ async def test_rabbitmq_queue_recovers_from_mid_operation_channel_failure(
     assert len(connection.channels) == 3
 
 
+@pytest.mark.asyncio
+async def test_rabbitmq_queue_isolates_delivery_tags_across_reopened_channels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    acked: list[str] = []
+    rejected: list[tuple[str, bool]] = []
+
+    async def ack_old() -> None:
+        acked.append("cdr:old")
+
+    async def ack_new() -> None:
+        acked.append("cdr:new")
+
+    async def reject_new(*, requeue: bool) -> None:
+        rejected.append(("cdr:new", requeue))
+
+    incoming = [
+        SimpleNamespace(
+            body=b'{"recording_id":"cdr:old"}',
+            delivery_tag=1,
+            ack=ack_old,
+        ),
+        SimpleNamespace(
+            body=b'{"recording_id":"cdr:new"}',
+            delivery_tag=1,
+            ack=ack_new,
+            reject=reject_new,
+        ),
+    ]
+    published: list[tuple[str, object]] = []
+    connection = _FakeConnection(incoming, published)
+    module = SimpleNamespace(
+        connect_robust=self_connect(connection),
+        Message=lambda **kwargs: SimpleNamespace(**kwargs),
+        DeliveryMode=SimpleNamespace(PERSISTENT=2),
+    )
+    queue = RabbitMQProcessingQueue("amqp://test/")
+    monkeypatch.setattr(queue, "_aio_pika", lambda: module)
+
+    old_msg = await queue.get()
+    assert old_msg is not None and old_msg.recording_id == RecordingId("cdr:old")
+
+    connection.channels[0].is_closed = True
+    new_msg = await queue.get()
+    assert new_msg is not None and new_msg.recording_id == RecordingId("cdr:new")
+    assert old_msg.delivery_tag != new_msg.delivery_tag
+
+    with pytest.raises(ProcessingQueueError, match="no longer available"):
+        await queue.ack(old_msg)
+    assert acked == []
+    assert rejected == []
+
+    await queue.ack(new_msg)
+    assert acked == ["cdr:new"]
+
+
+@pytest.mark.asyncio
+async def test_rabbitmq_queue_serializes_concurrent_connect_and_rejects_corrupt_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    rejected_corrupt: list[bool] = []
+
+    async def reject_corrupt(*, requeue: bool) -> None:
+        rejected_corrupt.append(requeue)
+
+    incoming = [
+        SimpleNamespace(body=b'{"recording_id":"cdr:ok"}', delivery_tag=1),
+        SimpleNamespace(body=b"{not-json", delivery_tag=2, reject=reject_corrupt),
+    ]
+    published: list[tuple[str, object]] = []
+    connection = _FakeConnection(incoming, published)
+    original_channel = connection.channel
+
+    async def slow_channel() -> _FakeChannel:
+        ch = await original_channel()
+        original_set_qos = ch.set_qos
+
+        async def delayed_set_qos(**kwargs: object) -> None:
+            await asyncio.sleep(0.01)
+            await original_set_qos(**kwargs)
+
+        ch.set_qos = delayed_set_qos  # type: ignore[method-assign]
+        return ch
+
+    connection.channel = slow_channel  # type: ignore[method-assign]
+    module = SimpleNamespace(
+        connect_robust=self_connect(connection),
+        Message=lambda **kwargs: SimpleNamespace(**kwargs),
+        DeliveryMode=SimpleNamespace(PERSISTENT=2),
+    )
+    queue = RabbitMQProcessingQueue("amqp://test/")
+    monkeypatch.setattr(queue, "_aio_pika", lambda: module)
+
+    got, _ = await asyncio.gather(
+        queue.get(),
+        queue.publish(RecordingId("cdr:pub")),
+    )
+    assert got is not None and got.recording_id == RecordingId("cdr:ok")
+    assert len(connection.channels) == 1
+    assert len(published) == 1
+
+    with pytest.raises(ProcessingQueueError):
+        await queue.get()
+    assert rejected_corrupt == [False]
+
+
 def self_connect(connection: _FakeConnection):
     async def _connect(_url: str) -> _FakeConnection:
         return connection

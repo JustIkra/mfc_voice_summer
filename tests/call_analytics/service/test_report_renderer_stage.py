@@ -133,6 +133,7 @@ async def test_payload_pdf_quotes_only_unique_evidence_sources(monkeypatch) -> N
                 "value": "no",
                 "evidence": [
                     "[00:42-00:49] Оператор: Действие не выполнено: заявка не оформлена.",
+                    "[00:42-00:49] Оператор: Повторное основание на ту же реплику.",
                     *factual_fallbacks,
                 ],
             },
@@ -152,7 +153,7 @@ async def test_payload_pdf_quotes_only_unique_evidence_sources(monkeypatch) -> N
     resolution_basis = texts[resolution_index + 1]
     tone_basis = texts[tone_index + 1]
     assert "00:42–00:49" in resolution_basis and "Оператор" in resolution_basis
-    assert "«Заявка не оформлена <А>»" in resolution_basis
+    assert resolution_basis.count("«Заявка не оформлена <А>»") == 1
     assert "Почему так:" not in resolution_basis
     assert "Действие не выполнено: заявка не оформлена." not in resolution_basis
     assert all(fallback in resolution_basis for fallback in factual_fallbacks)

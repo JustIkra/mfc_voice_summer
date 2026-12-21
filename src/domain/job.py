@@ -166,5 +166,18 @@ class CallProcessingJob:
             last_error=None,
         )
 
+    def reset_staged_progress(self) -> CallProcessingJob:
+        if self.status not in {JobStatus.PENDING, JobStatus.RUNNING}:
+            raise InvalidJobTransition(
+                "сброс промежуточных стадий возможен только из PENDING/RUNNING, "
+                f"текущий {self.status.name}"
+            )
+        return replace(
+            self,
+            status=JobStatus.PENDING,
+            completed_stages=frozenset(),
+            last_error=None,
+        )
+
 
 __all__ = ["STAGE_ORDER", "CallProcessingJob", "JobStage", "JobStatus"]

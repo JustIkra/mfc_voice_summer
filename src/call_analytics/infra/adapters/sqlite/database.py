@@ -99,6 +99,7 @@ class SqliteDatabase:
         self.path = path
         self.busy_timeout_ms = busy_timeout_ms
         self.write_lock = Lock()
+        self._wal_configured = False
 
     def connect(self, *, check_same_thread: bool = True) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -110,7 +111,9 @@ class SqliteDatabase:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute(f"PRAGMA busy_timeout = {self.busy_timeout_ms}")
-        connection.execute("PRAGMA journal_mode = WAL")
+        if not self._wal_configured:
+            connection.execute("PRAGMA journal_mode = WAL")
+            self._wal_configured = True
         return connection
 
     def migrate(self) -> None:

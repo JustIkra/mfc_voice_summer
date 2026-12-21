@@ -740,3 +740,236 @@ async def test_step_pipelined_parks_duplicates_and_shutdown_recovers_in_flight()
     assert stored.status is JobStatus.PENDING
     assert len(queue.rejected) == 3
     assert all(requeue is True for _, requeue in queue.rejected)
+
+
+async def test_worker_iteration_catches_report_failure_during_idle_wait() -> None:
+    from call_analytics.worker_app import run_worker_iteration
+
+    calls: list[str] = []
+
+    class FakeIdleWorker:
+        report_batch_size = 6
+
+        async def step_pipelined(self) -> bool:
+            calls.append("step")
+            return False
+
+        async def run_once(self) -> bool:
+            raise AssertionError("run_once should not be used for batch > 1")
+
+        async def wait_active_reports(self, timeout: float) -> None:
+            del timeout
+            calls.append("wait")
+            raise RuntimeError("background report failed while queue empty")
+
+    worker = FakeIdleWorker()
+    await run_worker_iteration(worker, idle_sleep=0.0)
+    await run_worker_iteration(worker, idle_sleep=0.0)
+    assert calls == ["step", "wait", "step", "wait"]
+
+
+async def test_step_pipelined_restart_resets_staged_pending_without_missing_artifact() -> None:
+    report_started = asyncio.Event()
+    report_gate = asyncio.Event()
+    third_emotion_done = asyncio.Event()
+
+    class SignalingEmotionRecognizer(NoopEmotionRecognizer):
+        async def recognize(
+            self,
+            audio: AudioBlob,
+            diarized: DiarizedTranscript,
+        ) -> EmotionAnalysis:
+            result = await super().recognize(audio, diarized)
+            if diarized.recording_id.value == "call-2":
+                third_emotion_done.set()
+            return result
+
+    class BlockingReportGenerator(ReportGenerator):
+        async def generate(
+            self,
+            transcript: Transcript,
+            diarized: DiarizedTranscript,
+            emotions: EmotionAnalysis,
+        ) -> CallReport:
+            del diarized, emotions
+            report_started.set()
+            await report_gate.wait()
+            return CallReport(
+                recording_id=transcript.recording_id,
+                summary="ok",
+                key_points=(),
+                generated_at=NOW,
+            )
+
+    rids = [RecordingId(f"call-{idx}") for idx in range(3)]
+    sources = FakeRecordingSource(
+        {rid.value: AudioBlob(data=b"x", codec="wav", layout=ChannelLayout.MONO) for rid in rids}
+    )
+    queue = InMemoryProcessingQueue()
+    jobs = InMemoryJobRepository()
+    first_artifacts = InMemoryArtifactStore()
+    first_pipeline = CallProcessingService(
+        source=sources,
+        transcriber=NoopTranscriber(),
+        diarizer=NoopDiarizer(),
+        emotion_recognizer=SignalingEmotionRecognizer(),
+        report_generator=BlockingReportGenerator(),
+        jobs=jobs,
+        artifacts=first_artifacts,
+        clock=lambda: NOW,
+    )
+    for idx, rid in enumerate(rids):
+        rec = CallRecording(
+            id=rid,
+            started_at=NOW - timedelta(minutes=idx),
+            duration=timedelta(minutes=1),
+            channel_layout=ChannelLayout.MONO,
+        )
+        await first_pipeline.enqueue(rec)
+        await queue.publish(rid, started_at=rec.started_at)
+
+    first_worker = ProcessingWorker(
+        queue=queue,
+        pipeline=first_pipeline,
+        jobs=jobs,
+        requeue_failed=False,
+        report_batch_size=2,
+    )
+    assert await first_worker.step_pipelined() is True
+    assert await first_worker.step_pipelined() is True
+    await report_started.wait()
+
+    third_step = asyncio.create_task(first_worker.step_pipelined())
+    await third_emotion_done.wait()
+    await asyncio.sleep(0)
+    parked = await jobs.get("call-2")
+    assert parked is not None
+    assert parked.status is JobStatus.PENDING
+    assert parked.completed_stages
+
+    # Simulate abrupt SIGKILL / process crash where shutdown_pipelined did not run,
+    # leaving call-0/call-1 RUNNING and call-2 PENDING with completed_stages in SQLite.
+    third_step.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await third_step
+    await first_worker.shutdown_pipelined()
+
+    # Also explicitly simulate a cold DB state with partially staged PENDING (SIGKILL case).
+    sigkill_pending = (
+        CallProcessingJob.create("call-sigkill", RecordingId("call-sigkill"), NOW)
+        .start_stage(JobStage.TRANSCRIBE)
+        .complete_stage(JobStage.TRANSCRIBE)
+    )
+    await jobs.save(sigkill_pending)
+
+    fresh_artifacts = InMemoryArtifactStore()
+    all_sources = FakeRecordingSource(
+        {
+            **{
+                rid.value: AudioBlob(data=b"x", codec="wav", layout=ChannelLayout.MONO)
+                for rid in rids
+            },
+            "call-sigkill": AudioBlob(data=b"x", codec="wav", layout=ChannelLayout.MONO),
+        }
+    )
+    for idx, rid in enumerate([*rids, RecordingId("call-sigkill")]):
+        await fresh_artifacts.save_recording(
+            CallRecording(
+                id=rid,
+                started_at=NOW - timedelta(minutes=idx),
+                duration=timedelta(minutes=1),
+                channel_layout=ChannelLayout.MONO,
+            )
+        )
+    fresh_queue = InMemoryProcessingQueue()
+    fresh_pipeline = CallProcessingService(
+        source=all_sources,
+        transcriber=NoopTranscriber(),
+        diarizer=NoopDiarizer(),
+        emotion_recognizer=NoopEmotionRecognizer(),
+        report_generator=NoopReportGenerator(generated_at=NOW),
+        jobs=jobs,
+        artifacts=fresh_artifacts,
+        clock=lambda: NOW,
+    )
+    fresh_worker = ProcessingWorker(
+        queue=fresh_queue,
+        pipeline=fresh_pipeline,
+        jobs=jobs,
+        requeue_failed=False,
+        report_batch_size=2,
+    )
+    recovered = await fresh_worker.recover_interrupted_jobs()
+    assert recovered >= 1
+    for rid in rids:
+        await fresh_queue.publish(rid, started_at=NOW)
+
+    while await fresh_worker.step_pipelined():
+        pass
+    await fresh_worker.drain_pipelined()
+
+    for check_id in ("call-0", "call-1", "call-2", "call-sigkill"):
+        final_job = await jobs.get(check_id)
+        assert final_job is not None and final_job.status is JobStatus.DONE
+
+
+async def test_step_pipelined_rejects_on_job_lookup_error_and_recovers_unstarted_task() -> None:
+    queue = InMemoryProcessingQueue()
+    jobs = InMemoryJobRepository()
+    artifacts = InMemoryArtifactStore()
+    pipeline = CallProcessingService(
+        source=FakeRecordingSource(
+            {RID.value: AudioBlob(data=b"x", codec="wav", layout=ChannelLayout.MONO)}
+        ),
+        transcriber=NoopTranscriber(),
+        diarizer=NoopDiarizer(),
+        emotion_recognizer=NoopEmotionRecognizer(),
+        report_generator=NoopReportGenerator(generated_at=NOW),
+        jobs=jobs,
+        artifacts=artifacts,
+        clock=lambda: NOW,
+    )
+    rec = CallRecording(
+        id=RID,
+        started_at=NOW,
+        duration=timedelta(minutes=1),
+        channel_layout=ChannelLayout.MONO,
+    )
+    await pipeline.enqueue(rec)
+    await queue.publish(RID, started_at=NOW)
+
+    original_get = jobs.get
+    get_calls = 0
+
+    async def flaky_get(job_id: str) -> CallProcessingJob | None:
+        nonlocal get_calls
+        get_calls += 1
+        # 1st get is inside _select_unclaimed_recording, 2nd get is inside step_pipelined body
+        if get_calls == 2:
+            raise RuntimeError("transient sqlite read failure")
+        return await original_get(job_id)
+
+    jobs.get = flaky_get  # type: ignore[method-assign]
+    worker = ProcessingWorker(
+        queue=queue,
+        pipeline=pipeline,
+        jobs=jobs,
+        requeue_failed=False,
+        report_batch_size=2,
+    )
+
+    with pytest.raises(RuntimeError, match="transient sqlite read failure"):
+        await worker.step_pipelined()
+    assert len(queue.rejected) == 1
+    assert queue.rejected[0][1] is True
+
+    # Restore jobs.get and immediately shutdown before background task executes its first tick.
+    jobs.get = original_get  # type: ignore[method-assign]
+    assert await worker.step_pipelined() is True
+    await worker.shutdown_pipelined()
+    assert len(queue.rejected) == 2
+    assert queue.rejected[1][1] is True
+    stored = await jobs.get(RID.value)
+    assert stored is not None
+    assert stored.status is JobStatus.PENDING
+    assert stored.completed_stages == frozenset()
