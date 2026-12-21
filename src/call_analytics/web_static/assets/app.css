@@ -42,6 +42,15 @@
   display: none !important;
 }
 
+html {
+  scrollbar-gutter: stable;
+}
+
+html:has(dialog:modal),
+body:has(dialog:modal) {
+  overflow: hidden;
+}
+
 body {
   min-width: 20rem;
   margin: 0;
@@ -897,6 +906,7 @@ dialog {
   color: var(--ink);
   background: var(--paper);
   box-shadow: 0 2rem 6rem rgba(16, 33, 43, 0.3);
+  overscroll-behavior: contain;
 }
 
 dialog::backdrop {
@@ -986,6 +996,7 @@ dialog::backdrop {
 
 .dialog-content {
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 1.4rem;
 }
 
@@ -1345,7 +1356,7 @@ dialog::backdrop {
 }
 
 .assessment-evidence li + li {
-  margin-top: 0.4rem;
+  margin-top: 0.55rem;
 }
 
 .evidence-location {
@@ -1375,7 +1386,7 @@ dialog::backdrop {
 }
 
 .evidence-quote {
-  margin: 0.25rem 0 0.375rem;
+  margin: 0.25rem 0 0;
   border-inline-start: 0.125rem solid var(--teal);
   padding-inline-start: 0.625rem;
   font-size: 0.9375rem;

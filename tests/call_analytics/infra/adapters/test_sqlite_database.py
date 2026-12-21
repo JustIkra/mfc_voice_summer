@@ -41,3 +41,12 @@ def test_database_rejects_newer_unknown_schema(tmp_path: Path) -> None:
         assert str(error) == "SQLite schema version 99 is newer than supported version 2"
     else:
         raise AssertionError("newer schema must be rejected")
+
+
+def test_database_connect_configures_thirty_second_busy_timeout(tmp_path: Path) -> None:
+    database = SqliteDatabase(tmp_path / "calls.sqlite3")
+
+    with database.connect() as connection:
+        busy_timeout = connection.execute("PRAGMA busy_timeout").fetchone()[0]
+
+    assert busy_timeout == 30_000

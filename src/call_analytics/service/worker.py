@@ -108,7 +108,10 @@ class ProcessingWorker:
 
         popped: list[ProcessingMessage] = [first]
         for _ in range(target - 1):
-            extra = await self._queue.get()
+            try:
+                extra = await self._queue.get()
+            except Exception:
+                break
             if extra is None:
                 break
             popped.append(extra)
@@ -122,9 +125,11 @@ class ProcessingWorker:
                     recording_id = await self._claim_recording(message)
                 except Exception:
                     for unhandled in popped[index:]:
-                        await self._queue.reject(unhandled, requeue=True)
+                        with contextlib.suppress(Exception):
+                            await self._queue.reject(unhandled, requeue=True)
                     for prev_msg, _ in claimed_items:
-                        await self._queue.reject(prev_msg, requeue=True)
+                        with contextlib.suppress(Exception):
+                            await self._queue.reject(prev_msg, requeue=True)
                     claimed_items.clear()
                     raise
                 if recording_id is None:

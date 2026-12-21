@@ -77,12 +77,13 @@ class SqliteFinalReportRepository(FinalReportRepository):
         } != {recording_id}:
             raise ValueError("final report inputs have different recording ids")
         payload = build_report_payload(document)
+        compressed_payload = compress_payload(payload)
         report = document.report
         caller = cast(dict[str, object], payload["caller"])
         caller_name = caller.get("name")
         caller_source = caller.get("name_source")
         caller_confidence = float(cast(float | int | str, caller.get("name_confidence", 0.0)))
-        with self._database.connect() as connection:
+        with self._database.write_lock, self._database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(
                 """INSERT OR IGNORE INTO report_history
@@ -123,7 +124,7 @@ class SqliteFinalReportRepository(FinalReportRepository):
                 """INSERT INTO report_payloads(call_id,payload_codec,payload_compressed)
                    VALUES(?,'zlib',?) ON CONFLICT(call_id) DO UPDATE SET
                    payload_codec=excluded.payload_codec,payload_compressed=excluded.payload_compressed""",
-                (recording_id.value, compress_payload(payload)),
+                (recording_id.value, compressed_payload),
             )
             cursor = connection.execute(
                 """

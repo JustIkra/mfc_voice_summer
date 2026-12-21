@@ -887,7 +887,6 @@ function renderEvidenceItem({ segmentIndex, role, interval, fact, quote }) {
       <span>${role}</span>
     </div>
     <blockquote class="evidence-quote">«${escapeHtml(quote)}»</blockquote>
-    <p><strong>Почему так:</strong> ${escapeHtml(fact)}</p>
   </li>`;
 }
 

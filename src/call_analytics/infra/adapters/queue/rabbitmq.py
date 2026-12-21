@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import inspect
 import json
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -27,6 +29,15 @@ def decode_processing_message(body: bytes) -> RecordingId:
     return RecordingId(str(payload["recording_id"]))
 
 
+def _is_closed(resource: Any | None) -> bool:
+    if resource is None:
+        return True
+    if bool(getattr(resource, "is_closed", False)):
+        return True
+    inner = getattr(resource, "channel", None)
+    return bool(inner is not None and inner is not resource and getattr(inner, "is_closed", False))
+
+
 class RabbitMQProcessingQueue(ProcessingQueue):
     def __init__(
         self,
@@ -50,51 +61,90 @@ class RabbitMQProcessingQueue(ProcessingQueue):
     async def publish(
         self, recording_id: RecordingId, *, started_at: datetime | None = None
     ) -> None:
-        try:
-            await self._ensure_connected()
-            aio_pika = self._aio_pika()
-            assert self._channel is not None
-            message = aio_pika.Message(
-                body=encode_processing_message(recording_id, started_at=started_at),
-                content_type="application/json",
-                delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
-                message_id=recording_id.value,
-                priority=self._priority(started_at),
-            )
-            await self._channel.default_exchange.publish(
-                message,
-                routing_key=self._queue_name,
-            )
-        except Exception as error:
-            raise ProcessingQueueError.unexpected(str(error)) from error
+        body = encode_processing_message(recording_id, started_at=started_at)
+        priority = self._priority(started_at)
+        for attempt in range(2):
+            try:
+                await self._ensure_connected()
+                aio_pika = self._aio_pika()
+                assert self._channel is not None
+                message = aio_pika.Message(
+                    body=body,
+                    content_type="application/json",
+                    delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
+                    message_id=recording_id.value,
+                    priority=priority,
+                )
+                await self._channel.default_exchange.publish(
+                    message,
+                    routing_key=self._queue_name,
+                )
+                return
+            except ProcessingQueueError:
+                raise
+            except Exception as error:
+                await self._reset_channel(
+                    close_connection=attempt == 1 or _is_closed(self._connection)
+                )
+                if attempt == 1:
+                    raise ProcessingQueueError.unexpected(str(error)) from error
 
     async def get(self) -> ProcessingMessage | None:
+        incoming: Any | None = None
+        for attempt in range(2):
+            try:
+                await self._ensure_connected()
+                assert self._queue is not None
+                incoming = await self._queue.get(fail=False)
+                break
+            except ProcessingQueueError:
+                raise
+            except Exception as error:
+                await self._reset_channel(
+                    close_connection=attempt == 1 or _is_closed(self._connection)
+                )
+                if attempt == 1:
+                    raise ProcessingQueueError.unexpected(str(error)) from error
+        if incoming is None:
+            return None
         try:
-            await self._ensure_connected()
-            assert self._queue is not None
-            incoming = await self._queue.get(fail=False)
-            if incoming is None:
-                return None
             delivery_tag = str(incoming.delivery_tag)
-            self._inflight[delivery_tag] = incoming
             started_at = json.loads(incoming.body.decode("utf-8")).get("started_at")
-            return ProcessingMessage(
+            parsed = ProcessingMessage(
                 recording_id=decode_processing_message(incoming.body),
                 delivery_tag=delivery_tag,
                 started_at=datetime.fromisoformat(started_at) if started_at is not None else None,
             )
         except Exception as error:
             raise ProcessingQueueError.unexpected(str(error)) from error
+        self._inflight[delivery_tag] = incoming
+        return parsed
 
     async def ack(self, message: ProcessingMessage) -> None:
         incoming = self._lookup(message)
-        await incoming.ack()
-        self._inflight.pop(message.delivery_tag, None)
+        try:
+            await incoming.ack()
+        except ProcessingQueueError:
+            raise
+        except Exception as error:
+            if _is_closed(self._channel) or _is_closed(self._connection):
+                await self._reset_channel(close_connection=_is_closed(self._connection))
+            raise ProcessingQueueError.unexpected(str(error)) from error
+        finally:
+            self._inflight.pop(message.delivery_tag, None)
 
     async def reject(self, message: ProcessingMessage, requeue: bool) -> None:
         incoming = self._lookup(message)
-        await incoming.reject(requeue=requeue)
-        self._inflight.pop(message.delivery_tag, None)
+        try:
+            await incoming.reject(requeue=requeue)
+        except ProcessingQueueError:
+            raise
+        except Exception as error:
+            if _is_closed(self._channel) or _is_closed(self._connection):
+                await self._reset_channel(close_connection=_is_closed(self._connection))
+            raise ProcessingQueueError.unexpected(str(error)) from error
+        finally:
+            self._inflight.pop(message.delivery_tag, None)
 
     def _priority(self, started_at: datetime | None) -> int:
         if started_at is None:
@@ -113,19 +163,48 @@ class RabbitMQProcessingQueue(ProcessingQueue):
             )
         return incoming
 
+    async def _reset_channel(self, *, close_connection: bool = False) -> None:
+        channel = self._channel
+        connection = self._connection
+        self._queue = None
+        self._channel = None
+        self._inflight.clear()
+        if close_connection:
+            self._connection = None
+        if channel is not None and channel is not connection:
+            await _close_quietly(channel)
+        if close_connection and connection is not None:
+            await _close_quietly(connection)
+
     async def _ensure_connected(self) -> None:
-        if self._queue is not None:
+        if (
+            self._queue is not None
+            and not _is_closed(self._connection)
+            and not _is_closed(self._channel)
+            and not _is_closed(self._queue)
+        ):
             return
+        await self._reset_channel(close_connection=_is_closed(self._connection))
         try:
             aio_pika = self._aio_pika()
-            self._connection = await aio_pika.connect_robust(self._url)
-            self._channel = await self._connection.channel()
+            if self._connection is None:
+                self._connection = await aio_pika.connect_robust(self._url)
+            try:
+                self._channel = await self._connection.channel()
+            except Exception:
+                await self._reset_channel(close_connection=True)
+                self._connection = await aio_pika.connect_robust(self._url)
+                self._channel = await self._connection.channel()
             await self._channel.set_qos(prefetch_count=self._prefetch_count)
             options: dict[str, Any] = {"durable": True}
             if self._priority_enabled:
                 options["arguments"] = {"x-max-priority": 10}
             self._queue = await self._channel.declare_queue(self._queue_name, **options)
+        except ProcessingQueueError:
+            await self._reset_channel(close_connection=True)
+            raise
         except Exception as error:
+            await self._reset_channel(close_connection=True)
             raise ProcessingQueueError.connection(str(error)) from error
 
     def _aio_pika(self) -> Any:
@@ -136,6 +215,16 @@ class RabbitMQProcessingQueue(ProcessingQueue):
                 "aio-pika is required for RabbitMQProcessingQueue"
             ) from error
         return aio_pika
+
+
+async def _close_quietly(resource: Any) -> None:
+    close = getattr(resource, "close", None)
+    if not callable(close) or bool(getattr(resource, "is_closed", False)):
+        return
+    with contextlib.suppress(Exception):
+        result = close()
+        if inspect.isawaitable(result):
+            await result
 
 
 __all__ = [

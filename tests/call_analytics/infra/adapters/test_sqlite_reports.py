@@ -280,3 +280,35 @@ async def test_existing_schema_two_gets_history_on_startup(tmp_path: Path) -> No
     database.migrate()
     reports = SqliteFinalReportRepository(database)
     assert await reports.load_legacy_payload(RID) is None
+
+
+async def test_concurrent_batch_finalize_commits_all_four_reports(tmp_path: Path) -> None:
+    import asyncio
+    from dataclasses import replace
+
+    database = _database(tmp_path)
+    calls = SqliteCallRepository(database)
+    reports = SqliteFinalReportRepository(database)
+    base_recording = _recording()
+    batch: list[tuple[CallProcessingJob, FinalReportDocument]] = []
+    for idx in range(4):
+        rec_id = RecordingId(f"cdr:batch-{idx}")
+        rec = replace(
+            base_recording,
+            id=rec_id,
+            source_recording=SourceRecordingIdentity(
+                acct_id=f"90{idx}",
+                filenames=(f"2026-08/call-{idx}.wav",),
+            ),
+        )
+        await calls.register(rec, CallProcessingJob.create(rec_id.value, rec_id, NOW))
+        batch.append((_completed_job(rec), _document(rec)))
+
+    await asyncio.gather(*(reports.finalize(job, doc) for job, doc in batch))
+
+    for idx in range(4):
+        rec_id = RecordingId(f"cdr:batch-{idx}")
+        stored = await calls.get(rec_id.value)
+        assert stored is not None
+        assert stored.status is JobStatus.DONE
+        assert await reports.load_payload(rec_id) is not None

@@ -58,15 +58,17 @@ test("evidence offers only unique, role-correct links and quotes", async () => {
   assert.match(html, /Дата[\s\S]*Длительность/);
   const [tone, facts] = html.match(/<article class="outcome-card">[\s\S]*?<\/article>/g);
   assert.match(tone, /href="#report-turn-0"/);
-  assert.match(tone, /«Уточняю срок»[\s\S]*Почему так:[\s\S]*Уточняет срок\./);
+  assert.match(tone, /«Уточняю срок»/);
+  assert.doesNotMatch(tone, /Почему так:|Уточняет срок\./);
   assert.ok(tone.includes(operatorTone));
   assert.match(facts, /href="#report-turn-1"/);
-  assert.match(facts, /«Заявка не оформлена &lt;А&gt;»[\s\S]*Почему так:[\s\S]*Действие не выполнено: заявка не оформлена\./);
+  assert.match(facts, /«Заявка не оформлена &lt;А&gt;»/);
+  assert.doesNotMatch(facts, /Почему так:|Действие не выполнено: заявка не оформлена\./);
   assert.ok(html.indexOf("«Заявка не оформлена") < html.indexOf("Запись разговора"));
   assert.ok(html.indexOf("«Заявка не оформлена") < html.indexOf("Заявитель / владелец записи"));
   for (const card of [tone, facts]) {
     assert.equal((card.match(/href="#report-turn-/g) || []).length, 1);
-    assert.equal((card.match(/Почему так:/g) || []).length, 1);
+    assert.doesNotMatch(card, /Почему так:/);
     assert.equal((card.match(/<blockquote/g) || []).length, 1);
   }
   assert.ok(fallbacks.every((item) => facts.includes(item)));

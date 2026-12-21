@@ -364,3 +364,19 @@ def test_font_assets_and_licenses_are_bundled() -> None:
         "OFL-IBMPlex.txt",
     ):
         assert (fonts / name).is_file()
+
+
+def test_modal_dialogs_lock_background_page_scroll() -> None:
+    css = _read("assets/app.css")
+    html = _read("index.html")
+    script = _read("assets/app.js")
+
+    assert "html {\n  scrollbar-gutter: stable;\n}" in css
+    assert "html:has(dialog:modal),\nbody:has(dialog:modal) {\n  overflow: hidden;\n}" in css
+    dialog_block = css.split("\ndialog {", 1)[1].split("}", 1)[0]
+    assert "overscroll-behavior: contain;" in dialog_block
+    content_block = css.split(".dialog-content {", 1)[1].split("}", 1)[0]
+    assert "overscroll-behavior: contain;" in content_block
+    assert "/assets/app.css?v=quote-only-20261220" in html
+    assert "/assets/app.js?v=quote-only-20261220" in html
+    assert "Почему так:" not in script

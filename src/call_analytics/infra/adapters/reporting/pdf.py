@@ -360,7 +360,7 @@ def _evidence_lines(value: object, segments: Sequence[object], *, caller_only: b
         if source is not None and fact.strip():
             location, quote = source
             if isinstance(quote, str) and quote.strip():
-                lines.append(f"{location}\n«{quote}»\nПочему так: {fact}")
+                lines.append(f"{location}\n«{quote}»")
                 continue
         lines.append(item)
     return "\n\n".join(lines)
