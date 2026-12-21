@@ -33,9 +33,9 @@ def test_single_inkling_runtime_on_gpu_for_all_reports() -> None:
     server = services["inkling-api"]
     assert server["entrypoint"] == "/runtime/llama-server"
     command = server["command"]
-    assert command[command.index("-c") + 1] == "${VOICE_INKLING_KV_POOL_TOKENS:-196608}"
+    assert command[command.index("-c") + 1] == "${VOICE_INKLING_KV_POOL_TOKENS:-294912}"
     assert command[command.index("-ngl") + 1] == "999"
-    assert command[command.index("-np") + 1] == "${VOICE_INKLING_SLOTS:-4}"
+    assert command[command.index("-np") + 1] == "${VOICE_INKLING_SLOTS:-6}"
     assert "--kv-unified" in command
     assert (
         command[command.index("--kv-unified-per-slot") + 1]
@@ -52,7 +52,7 @@ def test_single_inkling_runtime_on_gpu_for_all_reports() -> None:
     settings = AppSettings()
     assert settings.inkling_model == "inkling"
     assert settings.inkling_report_max_tokens == 16384
-    assert settings.inkling_slots == 4
-    assert settings.inkling_kv_pool_tokens == 196608
+    assert settings.inkling_slots == 6
+    assert settings.inkling_kv_pool_tokens == 294912
     assert settings.inkling_slot_context_tokens == 81920
-    assert settings.worker_report_batch_size == 4
+    assert settings.worker_report_batch_size == 6

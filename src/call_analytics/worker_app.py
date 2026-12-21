@@ -33,18 +33,26 @@ async def run_worker() -> None:
     stale_max_attempts = app.settings.worker_max_stage_attempts
 
     async def process_forever() -> None:
-        while True:
-            try:
-                if app.worker.report_batch_size > 1:
-                    processed = await app.worker.run_batch()
-                else:
-                    processed = await app.worker.run_once()
-            except Exception:
-                LOGGER.exception("processing worker iteration failed")
-                await asyncio.sleep(idle_sleep)
-                continue
-            if not processed:
-                await asyncio.sleep(idle_sleep)
+        try:
+            while True:
+                try:
+                    if app.worker.report_batch_size > 1:
+                        processed = await app.worker.step_pipelined()
+                    else:
+                        processed = await app.worker.run_once()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    LOGGER.exception("processing worker iteration failed")
+                    await asyncio.sleep(idle_sleep)
+                    continue
+                if not processed:
+                    if app.worker.report_batch_size > 1:
+                        await app.worker.wait_active_reports(timeout=idle_sleep)
+                    else:
+                        await asyncio.sleep(idle_sleep)
+        finally:
+            await app.worker.shutdown_pipelined()
 
     async def watchdog_forever() -> None:
         while True:

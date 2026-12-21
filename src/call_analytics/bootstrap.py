@@ -81,8 +81,8 @@ class AppSettings:
     inkling_model: str = "inkling"
     inkling_report_timeout_seconds: int = 600
     inkling_report_max_tokens: int = 16384
-    inkling_slots: int = 4
-    inkling_kv_pool_tokens: int = 196608
+    inkling_slots: int = 6
+    inkling_kv_pool_tokens: int = 294912
     inkling_slot_context_tokens: int = 81920
     inkling_pool_reserve_tokens: int = 4096
     inkling_context_margin_tokens: int = 256
@@ -105,7 +105,7 @@ class AppSettings:
     sync_batch_limit: int = 3000
     worker_processing_timeout_seconds: float = 1800.0
     worker_max_stage_attempts: int = 8
-    worker_report_batch_size: int = 4
+    worker_report_batch_size: int = 6
     sync_enabled: bool = False
     sync_run_on_start: bool = False
 
@@ -131,8 +131,8 @@ class AppSettings:
                 os.getenv("VOICE_INKLING_REPORT_TIMEOUT_SECONDS", "600")
             ),
             inkling_report_max_tokens=int(os.getenv("VOICE_INKLING_REPORT_MAX_TOKENS", "16384")),
-            inkling_slots=_positive_int("VOICE_INKLING_SLOTS", 4),
-            inkling_kv_pool_tokens=_positive_int("VOICE_INKLING_KV_POOL_TOKENS", 196608),
+            inkling_slots=_positive_int("VOICE_INKLING_SLOTS", 6),
+            inkling_kv_pool_tokens=_positive_int("VOICE_INKLING_KV_POOL_TOKENS", 294912),
             inkling_slot_context_tokens=_positive_int("VOICE_INKLING_SLOT_CONTEXT_TOKENS", 81920),
             inkling_pool_reserve_tokens=_non_negative_int(
                 "VOICE_INKLING_POOL_RESERVE_TOKENS", 4096
@@ -181,7 +181,7 @@ class AppSettings:
                 os.getenv("VOICE_WORKER_PROCESSING_TIMEOUT_SECONDS", "1800")
             ),
             worker_max_stage_attempts=_positive_int("VOICE_WORKER_STALE_MAX_ATTEMPTS", 8),
-            worker_report_batch_size=_positive_int("VOICE_WORKER_REPORT_BATCH_SIZE", 4),
+            worker_report_batch_size=_positive_int("VOICE_WORKER_REPORT_BATCH_SIZE", 6),
             sync_enabled=_env_bool("VOICE_SYNC_ENABLED", False),
             sync_run_on_start=_env_bool("VOICE_SYNC_RUN_ON_START", False),
         )

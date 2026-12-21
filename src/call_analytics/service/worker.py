@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 
@@ -53,6 +54,9 @@ class ProcessingWorker:
         self._report_batch_size = report_batch_size
         self._claim_lock = asyncio.Lock()
         self._claimed: set[str] = set()
+        self._deferred_by_recording: dict[str, list[ProcessingMessage]] = {}
+        self._active_reports: set[asyncio.Task[None]] = set()
+        self._pipeline_errors: deque[Exception] = deque()
 
     @property
     def requeue_failed(self) -> bool:
@@ -61,6 +65,10 @@ class ProcessingWorker:
     @property
     def report_batch_size(self) -> int:
         return self._report_batch_size
+
+    @property
+    def active_report_count(self) -> int:
+        return len(self._active_reports)
 
     async def run_once(self) -> bool:
         message = await self._queue.get()
@@ -204,6 +212,165 @@ class ProcessingWorker:
             for duplicate in deferred_duplicates:
                 await self._queue.reject(duplicate, requeue=True)
 
+    async def step_pipelined(self, max_in_flight_reports: int | None = None) -> bool:
+        target = self._report_batch_size if max_in_flight_reports is None else max_in_flight_reports
+        if target <= 1:
+            return await self.run_once()
+
+        self._collect_finished_reports()
+        self._raise_pending_pipeline_error()
+
+        message = await self._queue.get()
+        if message is None:
+            self._collect_finished_reports()
+            self._raise_pending_pipeline_error()
+            if not self._active_reports:
+                await self._reconcile_pending_if_due()
+            return False
+
+        try:
+            recording_id = await self._claim_or_defer_recording(message)
+        except Exception:
+            with contextlib.suppress(Exception):
+                await self._queue.reject(message, requeue=True)
+            raise
+
+        if recording_id is None:
+            return True
+
+        transferred = False
+        try:
+            deadline = self._make_deadline()
+            job = await self._jobs.get(recording_id.value)
+            if job is None:
+                err = await self._process_full_item(message, recording_id, deadline)
+                if err is not None:
+                    raise err
+                return True
+
+            while job.status is JobStatus.PENDING:
+                stage = job.next_stage()
+                if stage is None or stage is JobStage.REPORT:
+                    break
+                try:
+                    job = await self._await_with_deadline(
+                        self._pipeline.run_next_stage(job.id),
+                        deadline,
+                    )
+                except TimeoutError:
+                    await self._retry_timed_out(message, recording_id)
+                    return True
+                except Exception as error:
+                    await self._handle_unexpected_error(message, recording_id, error)
+                    raise
+
+            if job.status is JobStatus.PENDING and job.next_stage() is JobStage.REPORT:
+                while len(self._active_reports) >= target:
+                    await self._wait_for_some_report(timeout=None)
+                task = asyncio.create_task(self._finish_report_task(message, recording_id, job.id))
+                self._active_reports.add(task)
+                transferred = True
+                self._raise_pending_pipeline_error()
+                return True
+
+            await self._settle_job_delivery(message, job)
+            return True
+        except asyncio.CancelledError:
+            if not transferred:
+                await self._recover_cancelled_item(message, recording_id)
+            raise
+        finally:
+            if not transferred:
+                await self._release_claim(recording_id)
+
+    async def wait_active_reports(self, timeout: float) -> None:
+        self._collect_finished_reports()
+        self._raise_pending_pipeline_error()
+        if not self._active_reports:
+            await asyncio.sleep(timeout)
+            return
+        await self._wait_for_some_report(timeout=timeout)
+        self._raise_pending_pipeline_error()
+
+    async def drain_pipelined(self) -> None:
+        while self._active_reports:
+            await self._wait_for_some_report(timeout=None)
+        self._raise_pending_pipeline_error()
+
+    async def shutdown_pipelined(self) -> None:
+        tasks = list(self._active_reports)
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._active_reports.clear()
+        self._pipeline_errors.clear()
+        async with self._claim_lock:
+            leftover = [msg for batch in self._deferred_by_recording.values() for msg in batch]
+            self._deferred_by_recording.clear()
+            self._claimed.clear()
+        for duplicate in leftover:
+            with contextlib.suppress(Exception):
+                await self._queue.reject(duplicate, requeue=True)
+
+    async def _finish_report_task(
+        self,
+        message: ProcessingMessage,
+        recording_id: RecordingId,
+        job_id: str,
+    ) -> None:
+        try:
+            await self._run_remaining_stages(
+                message,
+                recording_id,
+                job_id,
+                self._make_deadline(),
+            )
+        except asyncio.CancelledError:
+            await self._recover_cancelled_item(message, recording_id)
+            raise
+        finally:
+            await self._release_claim(recording_id)
+
+    async def _recover_cancelled_item(
+        self,
+        message: ProcessingMessage,
+        recording_id: RecordingId,
+    ) -> None:
+        with contextlib.suppress(Exception):
+            job = await self._jobs.get(recording_id.value)
+            if job is not None and job.status is JobStatus.RUNNING:
+                await self._jobs.save(job.recover_interrupted())
+        with contextlib.suppress(Exception):
+            await self._queue.reject(message, requeue=True)
+
+    def _collect_finished_reports(self) -> None:
+        done = [task for task in self._active_reports if task.done()]
+        for task in done:
+            self._active_reports.discard(task)
+            if task.cancelled():
+                continue
+            error = task.exception()
+            if isinstance(error, Exception):
+                self._pipeline_errors.append(error)
+            elif error is not None:
+                raise error
+
+    async def _wait_for_some_report(self, *, timeout: float | None) -> None:
+        if not self._active_reports:
+            return
+        await asyncio.wait(
+            self._active_reports,
+            timeout=timeout,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        self._collect_finished_reports()
+
+    def _raise_pending_pipeline_error(self) -> None:
+        if self._pipeline_errors:
+            raise self._pipeline_errors.popleft()
+
     async def _process_full_item(
         self,
         message: ProcessingMessage,
@@ -300,9 +467,24 @@ class ProcessingWorker:
             self._claimed.add(selected.value)
             return selected
 
+    async def _claim_or_defer_recording(self, message: ProcessingMessage) -> RecordingId | None:
+        async with self._claim_lock:
+            selected = await self._select_unclaimed_recording(message)
+            if selected is None:
+                self._deferred_by_recording.setdefault(message.recording_id.value, []).append(
+                    message
+                )
+                return None
+            self._claimed.add(selected.value)
+            return selected
+
     async def _release_claim(self, recording_id: RecordingId) -> None:
         async with self._claim_lock:
             self._claimed.discard(recording_id.value)
+            deferred = self._deferred_by_recording.pop(recording_id.value, [])
+        for duplicate in deferred:
+            with contextlib.suppress(Exception):
+                await self._queue.reject(duplicate, requeue=True)
 
     async def _select_recording(self, message: ProcessingMessage) -> RecordingId:
         selected = await self._select_unclaimed_recording(message)

@@ -558,3 +558,185 @@ async def test_run_batch_prevents_double_claim_on_duplicate_queue_messages() -> 
     assert await worker.run_batch() is True
     assert report_calls == [RID.value]
     assert queue.acked == (RID.value, RID.value)
+
+
+async def test_step_pipelined_overlaps_speech_with_reports_without_straggler_stall() -> None:
+    active_speech = 0
+    peak_speech = 0
+    active_reports = 0
+    peak_reports = 0
+    speech_overlapped_report = False
+    straggler_started = asyncio.Event()
+    straggler_release = asyncio.Event()
+    fast_finished: list[str] = []
+
+    class PipelinedTranscriber(NoopTranscriber):
+        async def transcribe(self, recording_id: RecordingId, audio: AudioBlob) -> Transcript:
+            nonlocal active_speech, peak_speech, speech_overlapped_report
+            active_speech += 1
+            peak_speech = max(peak_speech, active_speech)
+            if active_reports > 0:
+                speech_overlapped_report = True
+            try:
+                await asyncio.sleep(0.005)
+                return await super().transcribe(recording_id, audio)
+            finally:
+                active_speech -= 1
+
+    class StragglerReportGenerator(ReportGenerator):
+        async def generate(
+            self,
+            transcript: Transcript,
+            diarized: DiarizedTranscript,
+            emotions: EmotionAnalysis,
+        ) -> CallReport:
+            nonlocal active_reports, peak_reports
+            del diarized, emotions
+            rid = transcript.recording_id.value
+            active_reports += 1
+            peak_reports = max(peak_reports, active_reports)
+            try:
+                if rid == "call-0":
+                    straggler_started.set()
+                    await straggler_release.wait()
+                else:
+                    await asyncio.sleep(0.01)
+                    fast_finished.append(rid)
+                return CallReport(
+                    recording_id=transcript.recording_id,
+                    summary="ok",
+                    key_points=(),
+                    generated_at=NOW,
+                )
+            finally:
+                active_reports -= 1
+
+    rids = [RecordingId(f"call-{idx}") for idx in range(4)]
+    queue = InMemoryProcessingQueue()
+    jobs = InMemoryJobRepository()
+    artifacts = InMemoryArtifactStore()
+    pipeline = CallProcessingService(
+        source=FakeRecordingSource(
+            {
+                rid.value: AudioBlob(data=b"x", codec="wav", layout=ChannelLayout.MONO)
+                for rid in rids
+            }
+        ),
+        transcriber=PipelinedTranscriber(),
+        diarizer=NoopDiarizer(),
+        emotion_recognizer=NoopEmotionRecognizer(),
+        report_generator=StragglerReportGenerator(),
+        jobs=jobs,
+        artifacts=artifacts,
+        clock=lambda: NOW,
+    )
+    for idx, rid in enumerate(rids):
+        rec = CallRecording(
+            id=rid,
+            started_at=NOW - timedelta(minutes=idx),
+            duration=timedelta(minutes=1),
+            channel_layout=ChannelLayout.MONO,
+        )
+        await pipeline.enqueue(rec)
+        await queue.publish(rid, started_at=rec.started_at)
+
+    worker = ProcessingWorker(
+        queue=queue,
+        pipeline=pipeline,
+        jobs=jobs,
+        requeue_failed=False,
+        report_batch_size=2,
+    )
+
+    assert await worker.step_pipelined() is True
+    await straggler_started.wait()
+    assert await worker.step_pipelined() is True
+    assert await worker.step_pipelined() is True
+    assert await worker.step_pipelined() is True
+
+    while len(fast_finished) < 3:
+        await worker.wait_active_reports(timeout=0.05)
+
+    assert peak_speech == 1
+    assert peak_reports == 2
+    assert speech_overlapped_report is True
+    assert set(fast_finished) == {"call-1", "call-2", "call-3"}
+
+    straggler_release.set()
+    await worker.drain_pipelined()
+    assert worker.active_report_count == 0
+    for rid in rids:
+        stored = await jobs.get(rid.value)
+        assert stored is not None and stored.status is JobStatus.DONE
+
+
+async def test_step_pipelined_parks_duplicates_and_shutdown_recovers_in_flight() -> None:
+    report_started = asyncio.Event()
+    report_gate = asyncio.Event()
+    report_attempts = 0
+
+    class BlockingReportGenerator(ReportGenerator):
+        async def generate(
+            self,
+            transcript: Transcript,
+            diarized: DiarizedTranscript,
+            emotions: EmotionAnalysis,
+        ) -> CallReport:
+            nonlocal report_attempts
+            del diarized, emotions
+            report_attempts += 1
+            report_started.set()
+            await report_gate.wait()
+            return CallReport(
+                recording_id=transcript.recording_id,
+                summary="ok",
+                key_points=(),
+                generated_at=NOW,
+            )
+
+    queue = InMemoryProcessingQueue()
+    jobs = InMemoryJobRepository()
+    artifacts = InMemoryArtifactStore()
+    pipeline = CallProcessingService(
+        source=FakeRecordingSource(
+            {RID.value: AudioBlob(data=b"x", codec="wav", layout=ChannelLayout.MONO)}
+        ),
+        transcriber=NoopTranscriber(),
+        diarizer=NoopDiarizer(),
+        emotion_recognizer=NoopEmotionRecognizer(),
+        report_generator=BlockingReportGenerator(),
+        jobs=jobs,
+        artifacts=artifacts,
+        clock=lambda: NOW,
+    )
+    rec = CallRecording(
+        id=RID,
+        started_at=NOW,
+        duration=timedelta(minutes=1),
+        channel_layout=ChannelLayout.MONO,
+    )
+    await pipeline.enqueue(rec)
+    for _ in range(3):
+        await queue.publish(RID, started_at=NOW)
+
+    worker = ProcessingWorker(
+        queue=queue,
+        pipeline=pipeline,
+        jobs=jobs,
+        requeue_failed=False,
+        report_batch_size=2,
+    )
+
+    assert await worker.step_pipelined() is True
+    await report_started.wait()
+    assert await worker.step_pipelined() is True
+    assert await worker.step_pipelined() is True
+    assert await worker.step_pipelined() is False
+    assert report_attempts == 1
+
+    await worker.shutdown_pipelined()
+    stored = await jobs.get(RID.value)
+    assert stored is not None
+    assert stored.status is JobStatus.PENDING
+    assert len(queue.rejected) == 3
+    assert all(requeue is True for _, requeue in queue.rejected)
