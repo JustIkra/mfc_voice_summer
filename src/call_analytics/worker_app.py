@@ -61,7 +61,7 @@ async def run_worker() -> None:
     if cleared:
         LOGGER.warning("cleared %s stale recording workspaces", cleared)
     watchdog_interval = float(os.getenv("VOICE_WORKER_WATCHDOG_INTERVAL_SECONDS", "60"))
-    stale_after = float(os.getenv("VOICE_WORKER_STALE_AFTER_SECONDS", "2100"))
+    stale_after = float(os.getenv("VOICE_WORKER_STALE_AFTER_SECONDS", "3000"))
     stale_max_attempts = app.settings.worker_max_stage_attempts
 
     async def process_forever() -> None:

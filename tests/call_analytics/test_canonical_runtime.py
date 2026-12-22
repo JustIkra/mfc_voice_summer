@@ -51,8 +51,22 @@ def test_single_inkling_runtime_on_gpu_for_all_reports() -> None:
     )
     settings = AppSettings()
     assert settings.inkling_model == "inkling"
+    assert settings.inkling_report_timeout_seconds == 900
     assert settings.inkling_report_max_tokens == 16384
     assert settings.inkling_slots == 6
     assert settings.inkling_kv_pool_tokens == 294912
     assert settings.inkling_slot_context_tokens == 81920
+    assert settings.worker_processing_timeout_seconds == 2700.0
     assert settings.worker_report_batch_size == 6
+    worker_env = services["worker"]["environment"]
+    assert worker_env["VOICE_INKLING_REPORT_TIMEOUT_SECONDS"] == (
+        "${VOICE_INKLING_REPORT_TIMEOUT_SECONDS:-900}"
+    )
+    assert worker_env["VOICE_WORKER_PROCESSING_TIMEOUT_SECONDS"] == (
+        "${VOICE_WORKER_PROCESSING_TIMEOUT_SECONDS:-2700}"
+    )
+    assert worker_env["VOICE_WORKER_STALE_AFTER_SECONDS"] == (
+        "${VOICE_WORKER_STALE_AFTER_SECONDS:-3000}"
+    )
+    broker_args = services["rabbitmq"]["environment"]["RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS"]
+    assert "consumer_timeout 7200000" in broker_args

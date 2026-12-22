@@ -79,7 +79,7 @@ class AppSettings:
     emotion_url: str = "http://127.0.0.1:8103"
     inkling_base_url: str = "http://127.0.0.1:8080/v1"
     inkling_model: str = "inkling"
-    inkling_report_timeout_seconds: int = 600
+    inkling_report_timeout_seconds: int = 900
     inkling_report_max_tokens: int = 16384
     inkling_slots: int = 6
     inkling_kv_pool_tokens: int = 294912
@@ -103,7 +103,7 @@ class AppSettings:
     grandstream_download_timeout_seconds: int = 900
     sync_time: time = time(2, 0)
     sync_batch_limit: int = 3000
-    worker_processing_timeout_seconds: float = 1800.0
+    worker_processing_timeout_seconds: float = 2700.0
     worker_max_stage_attempts: int = 8
     worker_report_batch_size: int = 6
     sync_enabled: bool = False
@@ -128,7 +128,7 @@ class AppSettings:
             inkling_base_url=os.getenv("VOICE_INKLING_BASE_URL") or "http://127.0.0.1:8080/v1",
             inkling_model=os.getenv("VOICE_INKLING_MODEL", "inkling"),
             inkling_report_timeout_seconds=int(
-                os.getenv("VOICE_INKLING_REPORT_TIMEOUT_SECONDS", "600")
+                os.getenv("VOICE_INKLING_REPORT_TIMEOUT_SECONDS", "900")
             ),
             inkling_report_max_tokens=int(os.getenv("VOICE_INKLING_REPORT_MAX_TOKENS", "16384")),
             inkling_slots=_positive_int("VOICE_INKLING_SLOTS", 6),
@@ -178,7 +178,7 @@ class AppSettings:
             sync_time=_parse_time(os.getenv("VOICE_SYNC_TIME", "02:00")),
             sync_batch_limit=_positive_int("VOICE_SYNC_BATCH_LIMIT", 3000),
             worker_processing_timeout_seconds=float(
-                os.getenv("VOICE_WORKER_PROCESSING_TIMEOUT_SECONDS", "1800")
+                os.getenv("VOICE_WORKER_PROCESSING_TIMEOUT_SECONDS", "2700")
             ),
             worker_max_stage_attempts=_positive_int("VOICE_WORKER_STALE_MAX_ATTEMPTS", 8),
             worker_report_batch_size=_positive_int("VOICE_WORKER_REPORT_BATCH_SIZE", 6),
